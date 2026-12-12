@@ -72,6 +72,7 @@ CONF_USE_NATIVE_WINDOW = "use_native_window"
 CONF_AUTO_OFFSET_CALIBRATION = "auto_offset_calibration"
 CONF_VALVE_CALIBRATION_MODES = "valve_calibration_modes"
 CONF_SHOW_QUOTA_SENSORS = "show_quota_sensors"
+CONF_SHOW_SIDEBAR_PANEL = "show_sidebar_panel"
 CONF_LOCAL_HOMEKIT_PIN = "local_homekit_pin"
 CONF_ENABLE_LOCAL_PRIORITY = "enable_local_priority"
 

@@ -7,10 +7,19 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
+try:
+    from homeassistant.const import EntityCategory
+except ImportError:
+    try:
+        from homeassistant.helpers.entity import EntityCategory  # type: ignore[no-redef]
+    except ImportError:
+        class EntityCategory:  # type: ignore[no-redef]
+            CONFIG = "config"
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_ECO_TEMP, DEFAULT_ECO_TEMP, DOMAIN
+from . import async_sync_sidebar_panel
+from .const import CONF_ECO_TEMP, CONF_SHOW_SIDEBAR_PANEL, DEFAULT_ECO_TEMP, DOMAIN
 from .coordinator import DomolinkTadoCoordinator
 
 
@@ -22,10 +31,11 @@ async def async_setup_entry(
     """Set up DomoLink-Tado switches from config entry."""
     coordinator: DomolinkTadoCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
-    # 1. Global Home Presence and Eco switches
+    # 1. Global Home Presence, Eco, and Sidebar Panel switches
     async_add_entities([
         DomolinkTadoPresenceSwitch(coordinator),
         DomolinkTadoGlobalEcoSwitch(coordinator),
+        DomolinkTadoSidebarPanelSwitch(coordinator, entry),
     ])
 
     # 2. Dynamic Zone & Device Switches (Child Lock & Zone Overlay)
@@ -251,4 +261,47 @@ class DomolinkTadoDeviceDazzleSwitch(CoordinatorEntity[DomolinkTadoCoordinator],
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Désactiver l'affichage Dazzle."""
         await self.coordinator.async_set_device_dazzle(self.serial_number, False)
+
+
+class DomolinkTadoSidebarPanelSwitch(SwitchEntity):
+    """Switch to toggle the DomoLink-Tado sidebar panel."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:dock-left"
+    _attr_name = "Panneau Barre Latérale"
+
+    def __init__(
+        self,
+        coordinator: DomolinkTadoCoordinator,
+        entry: ConfigEntry,
+    ) -> None:
+        self._coordinator = coordinator
+        self._entry = entry
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_show_sidebar_panel"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{coordinator.home_id}_home")},
+            name=coordinator.formatted_home_name,
+            manufacturer="Tado (DomoLink)",
+            model="Home Hub",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if the sidebar panel is enabled."""
+        return bool(self._entry.options.get(CONF_SHOW_SIDEBAR_PANEL, True))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the sidebar panel."""
+        await self._async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable the sidebar panel."""
+        await self._async_set_enabled(False)
+
+    async def _async_set_enabled(self, enabled: bool) -> None:
+        new_options = {**self._entry.options, CONF_SHOW_SIDEBAR_PANEL: enabled}
+        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+        await async_sync_sidebar_panel(self.hass, self._entry)
+        self.async_write_ha_state()
 

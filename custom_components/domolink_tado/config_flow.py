@@ -35,6 +35,7 @@ from .const import (
     CONF_REFRESH_TOKEN,
     CONF_ROOM_LABELS,
     CONF_SHOW_QUOTA_SENSORS,
+    CONF_SHOW_SIDEBAR_PANEL,
     CONF_SMART_BOOST_DURATION,
     CONF_SMART_BOOST_TEMP,
     CONF_ZONE_HUMIDITY_ENTITIES,
@@ -535,6 +536,10 @@ class DomolinkTadoOptionsFlow(config_entries.OptionsFlow):
                 {
                     vol.Optional("external_sensors_trigger", default=False): bool,
                     vol.Optional("reauth_trigger", default=False): bool,
+                    vol.Optional(
+                        CONF_SHOW_SIDEBAR_PANEL,
+                        default=self.config_entry.options.get(CONF_SHOW_SIDEBAR_PANEL, True),
+                    ): bool,
                     vol.Optional(
                         CONF_AUTO_OFFSET_CALIBRATION,
                         default=self.config_entry.options.get(

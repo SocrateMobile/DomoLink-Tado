@@ -24,6 +24,7 @@ from .const import (
     CONF_HOME_ID,
     CONF_HOME_NAME,
     CONF_REFRESH_TOKEN,
+    CONF_SHOW_SIDEBAR_PANEL,
     DOMAIN,
     FRONTEND_FILE_NAME,
     FRONTEND_URL_PATH,
@@ -40,6 +41,68 @@ from .tado_api import TadoClient
 from .window_guard import WindowGuard
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _is_sidebar_enabled(hass: HomeAssistant, entry: ConfigEntry | None = None) -> bool:
+    """Return True if at least one config entry has the sidebar panel enabled."""
+    config_entries_mgr = getattr(hass, "config_entries", None)
+    entries = config_entries_mgr.async_entries(DOMAIN) if config_entries_mgr else []
+    if entries:
+        return any(bool(e.options.get(CONF_SHOW_SIDEBAR_PANEL, True)) for e in entries)
+    if entry is not None:
+        return bool(entry.options.get(CONF_SHOW_SIDEBAR_PANEL, True))
+    return True
+
+
+async def async_sync_sidebar_panel(
+    hass: HomeAssistant, entry: ConfigEntry | None = None
+) -> None:
+    """Idempotently register or remove the DomoLink-Tado sidebar panel."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
+    if not domain_data.get("_static_registered"):
+        if hasattr(hass.http, "async_register_static_paths") and StaticPathConfig is not None:
+            try:
+                await hass.http.async_register_static_paths(
+                    [StaticPathConfig(FRONTEND_URL_PATH, frontend_dir, cache_headers=False)]
+                )
+            except Exception as err:
+                _LOGGER.debug("Erreur async_register_static_paths: %s", err)
+        elif hasattr(hass.http, "register_static_path"):
+            try:
+                hass.http.register_static_path(FRONTEND_URL_PATH, frontend_dir, cache_headers=False)
+            except Exception as err:
+                _LOGGER.debug("Erreur register_static_path: %s", err)
+        domain_data["_static_registered"] = True
+
+    panel_url = f"{FRONTEND_URL_PATH}/{FRONTEND_FILE_NAME}?v={VERSION}"
+    try:
+        if _is_sidebar_enabled(hass, entry):
+            if not domain_data.get("_panel_registered"):
+                frontend.async_register_built_in_panel(
+                    hass,
+                    component_name="custom",
+                    sidebar_title=NAME,
+                    sidebar_icon=PANEL_ICON,
+                    frontend_url_path=PANEL_URL_PATH,
+                    config={
+                        "_panel_custom": {
+                            "name": PANEL_NAME,
+                            "module_url": panel_url,
+                        }
+                    },
+                    require_admin=True,
+                    update=True,
+                )
+                domain_data["_panel_registered"] = True
+                _LOGGER.info("DomoLink-Tado: Panneau latéral enregistré avec succès.")
+        else:
+            if domain_data.get("_panel_registered"):
+                frontend.async_remove_panel(hass, PANEL_URL_PATH)
+                domain_data.pop("_panel_registered", None)
+                _LOGGER.info("DomoLink-Tado: Panneau latéral retiré.")
+    except Exception as err:
+        _LOGGER.debug("Panneau latéral DomoLink-Tado déjà enregistré ou erreur: %s", err)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -129,43 +192,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Charger toutes les plateformes d'entités
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # 1. Enregistrer le chemin statique pour le frontend
-    frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
-    if True:
-        if hasattr(hass.http, "async_register_static_paths") and StaticPathConfig is not None:
-            try:
-                await hass.http.async_register_static_paths(
-                    [StaticPathConfig(FRONTEND_URL_PATH, frontend_dir, cache_headers=False)]
-                )
-            except Exception as err:
-                _LOGGER.debug("Erreur async_register_static_paths: %s", err)
-        elif hasattr(hass.http, "register_static_path"):
-            try:
-                hass.http.register_static_path(FRONTEND_URL_PATH, frontend_dir, cache_headers=False)
-            except Exception as err:
-                _LOGGER.debug("Erreur register_static_path: %s", err)
-
-    # 2. Enregistrer le panneau latéral Home Assistant
-    panel_url = f"{FRONTEND_URL_PATH}/{FRONTEND_FILE_NAME}?v={VERSION}"
-    try:
-        frontend.async_register_built_in_panel(
-            hass,
-            component_name="custom",
-            sidebar_title=NAME,
-            sidebar_icon=PANEL_ICON,
-            frontend_url_path=PANEL_URL_PATH,
-            config={
-                "_panel_custom": {
-                    "name": PANEL_NAME,
-                    "module_url": panel_url,
-                }
-            },
-            require_admin=True,
-            update=True,
-        )
-        _LOGGER.info("DomoLink-Tado: Panneau latéral enregistré avec succès.")
-    except Exception as err:
-        _LOGGER.debug("Panneau latéral DomoLink-Tado déjà enregistré ou erreur: %s", err)
+    # 1 & 2. Enregistrer les assets statiques et synchroniser le panneau latéral
+    await async_sync_sidebar_panel(hass, entry)
 
     # 3. Enregistrer les services DomoLink-Tado
     async def handle_resume_all(call: ServiceCall) -> None:
@@ -450,9 +478,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id)
+        has_coords = any(
+            isinstance(v, dict) and "coordinator" in v
+            for v in hass.data.get(DOMAIN, {}).values()
+        )
+        if not has_coords and hass.data[DOMAIN].get("_panel_registered"):
+            try:
+                frontend.async_remove_panel(hass, PANEL_URL_PATH)
+            except Exception:
+                pass
+            hass.data[DOMAIN].pop("_panel_registered", None)
     return unload_ok
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload DomoLink-Tado config entry."""
+    await async_sync_sidebar_panel(hass, entry)
     await hass.config_entries.async_reload(entry.entry_id)

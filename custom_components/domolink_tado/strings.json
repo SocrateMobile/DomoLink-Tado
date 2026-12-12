@@ -49,6 +49,7 @@
       "init": {
         "title": "Paramètres DomoLink-Tado",
         "data": {
+          "show_sidebar_panel": "Afficher le panneau dans la barre latérale",
           "external_sensors_trigger": "🌡️ Configurer les capteurs externes de température & humidité par pièce",
           "reauth_trigger": "🔑 Lancer une ré-authentification Tado (nouveau jeton)",
           "auto_offset_calibration": "Auto-calibrage physique des têtes thermostatiques par capteur externe (anti-battement 0.5°C, 30 min cooldown)",

@@ -49,6 +49,7 @@
       "init": {
         "title": "DomoLink-Tado Settings",
         "data": {
+          "show_sidebar_panel": "Show panel in sidebar",
           "external_sensors_trigger": "🌡️ Configure external temperature & humidity sensors per room",
           "reauth_trigger": "🔑 Re-authenticate Tado account (generate new token)",
           "auto_offset_calibration": "Automatic physical valve offset calibration via external sensor (0.5°C deadband, 30 min cooldown)",
