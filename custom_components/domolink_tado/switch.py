@@ -38,32 +38,54 @@ async def async_setup_entry(
         DomolinkTadoSidebarPanelSwitch(coordinator, entry),
     ])
 
-    # 2. Dynamic Zone & Device Switches (Child Lock & Zone Overlay)
+    # 2. Dynamic Zone, Device & Mobile Switches
     added_child_locks: set[str] = set()
     added_zone_overlays: set[int] = set()
+    added_zone_early_start: set[int] = set()
+    added_zone_open_window: set[int] = set()
     added_dazzle_switches: set[str] = set()
+    added_mobile_geotracking: set[str] = set()
 
     def _check_and_add_dynamic_switches() -> None:
         new_switches: list[SwitchEntity] = []
+        data = coordinator.data or {}
 
-        # 1. Child Lock switches for each physical radiator valve
-        devices = (coordinator.data or {}).get("devices", {})
+        # 1. Child Lock & Dazzle switches for each physical radiator valve
+        devices = data.get("devices", {})
         for serial, dev in devices.items():
             if serial not in added_child_locks and "childLockEnabled" in dev:
                 new_switches.append(DomolinkTadoChildLockSwitch(coordinator, serial))
                 added_child_locks.add(serial)
 
-            # 2. Dazzle Switch (Display brightness / inverted display)
             if serial not in added_dazzle_switches and ("dazzleEnabled" in dev or dev.get("graphql_id")):
                 new_switches.append(DomolinkTadoDeviceDazzleSwitch(coordinator, serial))
                 added_dazzle_switches.add(serial)
 
-        # 3. Zone Overlay switches (active vs schedule)
-        zones = (coordinator.data or {}).get("zones", {})
+        # 2. Zone Overlay, Early Start, and Open Window Detection switches
+        zones = data.get("zones", {})
         for zone_id in zones:
             if zone_id not in added_zone_overlays:
                 new_switches.append(DomolinkTadoZoneOverlaySwitch(coordinator, zone_id))
                 added_zone_overlays.add(zone_id)
+            if zone_id not in added_zone_early_start:
+                new_switches.append(DomolinkTadoZoneEarlyStartSwitch(coordinator, zone_id))
+                added_zone_early_start.add(zone_id)
+            if zone_id not in added_zone_open_window:
+                new_switches.append(DomolinkTadoZoneOpenWindowDetectionSwitch(coordinator, zone_id))
+                added_zone_open_window.add(zone_id)
+
+        # 3. Mobile device Geo-tracking switches
+        mobile_devices = data.get("mobile_devices") or []
+        for mob in mobile_devices:
+            if not isinstance(mob, dict):
+                continue
+            dev_id = mob.get("id")
+            if dev_id is None:
+                continue
+            key = str(dev_id)
+            if key not in added_mobile_geotracking:
+                new_switches.append(DomolinkTadoMobileGeoTrackingSwitch(coordinator, dev_id))
+                added_mobile_geotracking.add(key)
 
         if new_switches:
             async_add_entities(new_switches)

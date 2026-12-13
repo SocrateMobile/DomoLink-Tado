@@ -155,3 +155,4 @@ PANEL_URL_PATH = "domolink_tado"
 
 # Polling intervals (5 minutes to preserve Tado API daily quota)
 UPDATE_INTERVAL_SECONDS = 300
+EXTENDED_DATA_TTL_SECONDS = 1800  # 30 minutes TTL for slow/extended APK endpoints

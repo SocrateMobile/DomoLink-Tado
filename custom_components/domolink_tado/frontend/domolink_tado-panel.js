@@ -195,6 +195,30 @@ class DomolinkTadoPanel extends HTMLElement {
     this._sliderDebounceTimer = null;
     this._allLabels = new Set();
     this._settingsDraft = {};
+    this._narrow = false;
+    this._modalActiveTab = "control";
+    this._scheduleDraft = null;
+    this._scheduleSelectedDay = null;
+    this._historyDate = new Date().toISOString().slice(0, 10);
+    this._historyReport = null;
+    this._snapshotRequested = false;
+  }
+
+  set narrow(v) {
+    this._narrow = !!v;
+    this._updateNarrowState();
+  }
+
+  get narrow() {
+    return !!this._narrow;
+  }
+
+  _updateNarrowState() {
+    this.classList.toggle("is-narrow", this._narrow);
+    const container = this.querySelector(".tado-container");
+    if (container) {
+      container.classList.toggle("is-narrow", this._narrow);
+    }
   }
 
   set panel(panel) {
@@ -206,6 +230,11 @@ class DomolinkTadoPanel extends HTMLElement {
     if (!this._initialized) {
       this._initialized = true;
       this._renderLayout();
+      this._updateNarrowState();
+    }
+    if (!this._snapshotRequested && hass && typeof hass.callWS === "function") {
+      this._snapshotRequested = true;
+      this._fetchDevSnapshotSilent();
     }
     this._updateData();
   }
@@ -314,6 +343,20 @@ class DomolinkTadoPanel extends HTMLElement {
         controlTooltip = "Tête / Zone hors ligne ou indisponible";
       }
 
+      const snapZone = (this._devSnapshot?.zones || []).find((sz) => String(sz.zone_id) === String(zoneId) || String(sz.id) === String(zoneId));
+      const snapAirZone = this._devSnapshot?.air_comfort?.zones?.[String(zoneId)] ||
+                          (Array.isArray(this._devSnapshot?.air_comfort?.roomComfort)
+                            ? this._devSnapshot.air_comfort.roomComfort.find((r) => String(r.roomId) === String(zoneId))
+                            : null) ||
+                          snapZone?.air_comfort || null;
+      const airComfort = attrs.air_comfort || snapAirZone || null;
+      const earlyStart = attrs.early_start_enabled != null ? !!attrs.early_start_enabled : (attrs.early_start != null ? !!attrs.early_start : !!(snapZone?.early_start_enabled ?? snapZone?.early_start));
+      const awayTemp = attrs.away_temp ?? attrs.away_temperature ?? snapZone?.away_temp ?? 16.0;
+      const openWindowEnabled = attrs.open_window_enabled != null ? !!attrs.open_window_enabled : (snapZone?.open_window_enabled != null ? !!snapZone.open_window_enabled : true);
+      const openWindowTimeout = attrs.open_window_timeout ?? snapZone?.open_window_timeout ?? 15;
+      const defaultOverlay = attrs.default_overlay || snapZone?.default_overlay || { type: attrs.default_overlay_type || "NEXT_TIME_BLOCK", duration_seconds: attrs.default_overlay_duration || 1800 };
+      const measuringDevice = attrs.measuring_device || attrs.measuring_device_serial || snapZone?.measuring_device || (devices[0]?.serial || devices[0]?.serial_number || "");
+
       zones.push({
         entity_id: key,
         zone_id: zoneId,
@@ -342,6 +385,13 @@ class DomolinkTadoPanel extends HTMLElement {
         min_temp: attrs.min_temp != null ? parseFloat(attrs.min_temp) : 5.0,
         max_temp: attrs.max_temp != null ? parseFloat(attrs.max_temp) : (attrs.is_ac ? 30.0 : 25.0),
         is_ac: !!attrs.is_ac,
+        air_comfort: airComfort,
+        early_start: earlyStart,
+        away_temp: awayTemp,
+        open_window_enabled: openWindowEnabled,
+        open_window_timeout: openWindowTimeout,
+        default_overlay: defaultOverlay,
+        measuring_device: measuringDevice,
       });
     }
 
@@ -2046,12 +2096,393 @@ class DomolinkTadoPanel extends HTMLElement {
           white-space: pre-wrap;
           word-break: break-word;
         }
+
+        /* ── Mobile / Narrow Hamburger & Responsive Layout ── */
+        .ha-menu-btn {
+          display: none;
+          width: 40px;
+          height: 40px;
+          border-radius: 12px;
+          background: rgba(255, 255, 255, 0.08);
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          color: #ffffff;
+          font-size: 20px;
+          font-weight: 700;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          transition: background 0.2s ease, transform 0.15s ease;
+          flex-shrink: 0;
+        }
+        .ha-menu-btn:hover {
+          background: rgba(255, 255, 255, 0.16);
+        }
+        .ha-menu-btn:active {
+          transform: scale(0.95);
+        }
+        .tado-container.is-narrow .ha-menu-btn {
+          display: flex;
+        }
+
+        @media (max-width: 870px) {
+          .ha-menu-btn {
+            display: flex;
+          }
+          .tado-container {
+            padding: 14px 12px 56px 12px;
+          }
+          .tado-header {
+            gap: 10px;
+            margin-bottom: 16px;
+          }
+          .tado-app-icon {
+            width: 36px;
+            height: 36px;
+            font-size: 18px;
+          }
+          .domolink-tado-title {
+            font-size: 19px;
+          }
+          .tado-nav-tabs {
+            width: 100%;
+            overflow-x: auto;
+            scrollbar-width: none;
+          }
+          .tado-nav-tabs::-webkit-scrollbar {
+            display: none;
+          }
+          .nav-tab-btn {
+            flex: 1;
+            justify-content: center;
+            padding: 8px 10px;
+            font-size: 12px;
+            white-space: nowrap;
+          }
+          .header-stats-group {
+            width: 100%;
+            flex-wrap: wrap;
+            gap: 6px;
+          }
+          .header-stat-badge, .header-auth-btn {
+            font-size: 11px;
+            padding: 6px 10px;
+          }
+          .tado-dashboard-grid {
+            grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+            gap: 12px;
+          }
+          .room-card {
+            padding: 14px 12px;
+            border-radius: 20px;
+          }
+          .modal-card {
+            width: 96%;
+            max-width: 96vw;
+            height: auto;
+            max-height: 94vh;
+            border-radius: 28px;
+            padding: 18px 14px 22px 14px;
+          }
+        }
+
+        .tado-container.is-narrow {
+          padding: 14px 12px 56px 12px;
+        }
+        .tado-container.is-narrow .tado-nav-tabs {
+          width: 100%;
+        }
+        .tado-container.is-narrow .nav-tab-btn {
+          flex: 1;
+          justify-content: center;
+          padding: 8px 10px;
+          font-size: 12px;
+        }
+
+        /* ── Enriched Room Card Badges ── */
+        .room-indicators {
+          flex-wrap: wrap;
+          justify-content: flex-end;
+        }
+        .indicator-badge.early-start {
+          background: rgba(251, 191, 36, 0.18);
+          color: #fbbf24;
+          border: 1px solid rgba(251, 191, 36, 0.35);
+        }
+        .indicator-badge.ac-fresh {
+          background: rgba(16, 185, 129, 0.2);
+          color: #4ade80;
+          border: 1px solid rgba(16, 185, 129, 0.4);
+        }
+        .indicator-badge.ac-humid {
+          background: rgba(56, 189, 248, 0.22);
+          color: #38bdf8;
+          border: 1px solid rgba(56, 189, 248, 0.42);
+        }
+        .indicator-badge.ac-dry {
+          background: rgba(245, 158, 11, 0.2);
+          color: #fbbf24;
+          border: 1px solid rgba(245, 158, 11, 0.4);
+        }
+        .indicator-badge.ac-hot {
+          background: rgba(239, 68, 68, 0.22);
+          color: #f87171;
+          border: 1px solid rgba(239, 68, 68, 0.42);
+        }
+        .indicator-badge.ac-cold {
+          background: rgba(99, 102, 241, 0.22);
+          color: #a5b4fc;
+          border: 1px solid rgba(99, 102, 241, 0.42);
+        }
+        .quick-ack-window-btn {
+          width: 100%;
+          margin-top: 8px;
+          padding: 7px 10px;
+          border-radius: 10px;
+          border: 1px solid rgba(56, 189, 248, 0.5);
+          background: rgba(56, 189, 248, 0.18);
+          color: #e0f2fe;
+          font-size: 11px;
+          font-weight: 800;
+          cursor: pointer;
+          transition: all 0.2s ease;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+        }
+        .quick-ack-window-btn:hover {
+          background: rgba(56, 189, 248, 0.32);
+          transform: translateY(-1px);
+        }
+
+        /* ── Modal 3-Tab Navigation & Sections ── */
+        .modal-card {
+          max-width: 520px;
+          height: auto;
+          max-height: 92vh;
+          justify-content: flex-start;
+          gap: 12px;
+        }
+        .modal-tabs-bar {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 6px;
+          background: rgba(0, 0, 0, 0.28);
+          padding: 4px;
+          border-radius: 16px;
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          margin-top: 6px;
+          flex-shrink: 0;
+        }
+        .modal-tab-btn {
+          background: transparent;
+          border: none;
+          color: rgba(255, 255, 255, 0.65);
+          font-size: 11px;
+          font-weight: 800;
+          padding: 8px 6px;
+          border-radius: 12px;
+          cursor: pointer;
+          transition: all 0.2s ease;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .modal-tab-btn:hover {
+          color: #ffffff;
+          background: rgba(255, 255, 255, 0.08);
+        }
+        .modal-tab-btn.active {
+          background: rgba(255, 255, 255, 0.22);
+          color: #ffffff;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+        }
+        .modal-tab-pane {
+          display: none;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .modal-tab-pane.active {
+          display: flex;
+        }
+        .modal-options-section {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          margin-top: 4px;
+        }
+        .modal-opt-card {
+          background: rgba(0, 0, 0, 0.22);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          border-radius: 18px;
+          padding: 12px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .modal-opt-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .modal-opt-title {
+          font-size: 12px;
+          font-weight: 800;
+          color: #ffffff;
+        }
+        .modal-opt-sub {
+          font-size: 11px;
+          color: rgba(255, 255, 255, 0.65);
+          line-height: 1.3;
+        }
+        .modal-opt-input, .modal-opt-select {
+          background: rgba(15, 23, 42, 0.7);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          color: #ffffff;
+          border-radius: 10px;
+          padding: 7px 10px;
+          font-size: 12px;
+          font-weight: 700;
+          outline: none;
+        }
+        .modal-opt-btn {
+          background: rgba(255, 255, 255, 0.18);
+          border: 1px solid rgba(255, 255, 255, 0.25);
+          color: #ffffff;
+          border-radius: 10px;
+          padding: 7px 12px;
+          font-size: 11px;
+          font-weight: 800;
+          cursor: pointer;
+          transition: all 0.2s ease;
+        }
+        .modal-opt-btn:hover {
+          background: rgba(255, 255, 255, 0.3);
+        }
+        .modal-opt-btn.primary {
+          background: #0284c7;
+          border-color: #38bdf8;
+        }
+        .modal-opt-btn.danger {
+          background: rgba(239, 68, 68, 0.25);
+          border-color: rgba(239, 68, 68, 0.45);
+          color: #fecaca;
+        }
+
+        /* ── Schedule Editor (Modal Tab 2) ── */
+        .sched-days-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .sched-day-pill {
+          background: rgba(0, 0, 0, 0.25);
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          color: rgba(255, 255, 255, 0.75);
+          border-radius: 999px;
+          padding: 6px 11px;
+          font-size: 11px;
+          font-weight: 800;
+          cursor: pointer;
+          transition: all 0.18s ease;
+        }
+        .sched-day-pill.active {
+          background: #ffffff;
+          color: #0f172a;
+          border-color: #ffffff;
+        }
+        .sched-blocks-list {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          max-height: 290px;
+          overflow-y: auto;
+        }
+        .sched-block-row {
+          display: grid;
+          grid-template-columns: 1fr 1fr 78px 34px;
+          gap: 6px;
+          align-items: center;
+          background: rgba(0, 0, 0, 0.22);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          border-radius: 12px;
+          padding: 8px;
+        }
+        .sched-block-row input {
+          width: 100%;
+          box-sizing: border-box;
+          background: rgba(15, 23, 42, 0.75);
+          border: 1px solid rgba(255, 255, 255, 0.15);
+          color: #ffffff;
+          border-radius: 8px;
+          padding: 6px;
+          font-size: 12px;
+          font-weight: 700;
+        }
+
+        /* ── History 24h Chart (Modal Tab 3) ── */
+        .history-chart-card {
+          background: rgba(0, 0, 0, 0.24);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          border-radius: 18px;
+          padding: 12px;
+        }
+        .history-kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+        }
+        .history-kpi-box {
+          background: rgba(0, 0, 0, 0.22);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          border-radius: 12px;
+          padding: 8px;
+          text-align: center;
+        }
+        .history-kpi-label {
+          font-size: 9px;
+          font-weight: 800;
+          letter-spacing: 0.8px;
+          text-transform: uppercase;
+          color: rgba(255, 255, 255, 0.6);
+        }
+        .history-kpi-val {
+          font-size: 15px;
+          font-weight: 800;
+          color: #ffffff;
+          margin-top: 2px;
+        }
+
+        /* ── Enriched Settings Cards ── */
+        .apk-grid-list {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+          gap: 12px;
+        }
+        .apk-item-card {
+          background: rgba(15, 23, 42, 0.65);
+          border: 1px solid rgba(255, 255, 255, 0.09);
+          border-radius: 14px;
+          padding: 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .apk-item-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+        }
       </style>
 
       <div class="tado-container">
         <!-- HEADER -->
         <div class="tado-header">
           <div class="tado-title-group">
+            <button class="ha-menu-btn" id="btnHaToggleMenu" title="Menu Home Assistant" aria-label="Menu">☰</button>
             <div class="tado-app-icon">🔥</div>
             <div>
               <h1 class="domolink-tado-title">
@@ -2363,6 +2794,52 @@ class DomolinkTadoPanel extends HTMLElement {
                 </table>
               </div>
             </div>
+
+            <!-- Carte 5 : Qualité de l'Air & Aération (airComfort) -->
+            <div class="settings-card" id="airComfortSettingsCard">
+              <div class="settings-card-header">
+                <div>
+                  <h2 class="settings-card-title"><span>🌬️</span> Qualité de l'Air & Aération</h2>
+                  <p class="settings-card-desc">Indice de fraîcheur, humidité et conseils d'aération par pièce.</p>
+                </div>
+                <span id="airComfortSummaryPill" class="tado-badge-pill">Analyse...</span>
+              </div>
+              <div id="airComfortContainer" class="apk-grid-list"></div>
+            </div>
+
+            <!-- Carte 6 : Mobiles & Géolocalisation (mobileDevices) -->
+            <div class="settings-card" id="mobileDevicesSettingsCard">
+              <div class="settings-card-header">
+                <div>
+                  <h2 class="settings-card-title"><span>📱</span> Mobiles & Géolocalisation</h2>
+                  <p class="settings-card-desc">Statut de présence des appareils mobiles et activation du GeoTracking Tado.</p>
+                </div>
+              </div>
+              <div id="mobileDevicesContainer" class="apk-grid-list"></div>
+            </div>
+
+            <!-- Carte 7 : Pompe à chaleur & Loi d'eau -->
+            <div class="settings-card" id="heatPumpSettingsCard" style="display: none;">
+              <div class="settings-card-header">
+                <div>
+                  <h2 class="settings-card-title"><span>♨️</span> Pompe à chaleur & Loi d'eau</h2>
+                  <p class="settings-card-desc">Optimisation de température de départ, décalage de charge et boost eau chaude sanitaire (ECS).</p>
+                </div>
+                <span id="heatPumpStatusPill" class="tado-badge-pill">Actif</span>
+              </div>
+              <div id="heatPumpContainer"></div>
+            </div>
+
+            <!-- Carte 8 : Tado X & Thread -->
+            <div class="settings-card" id="tadoXThreadSettingsCard">
+              <div class="settings-card-header">
+                <div>
+                  <h2 class="settings-card-title"><span>🧵</span> Tado X & Réseau Thread</h2>
+                  <p class="settings-card-desc">État des routeurs de bordure Thread et localisation sonore des appareils (Bip).</p>
+                </div>
+              </div>
+              <div id="tadoXThreadContainer"></div>
+            </div>
           </div>
         </div>
 
@@ -2492,97 +2969,219 @@ class DomolinkTadoPanel extends HTMLElement {
             </div>
           </div>
 
-          <div class="modal-capsules-grid">
-            <div class="stat-capsule">
-              <div class="stat-capsule-label">ACTUEL</div>
-              <div class="stat-capsule-val" id="modalActuelVal">--°</div>
-            </div>
-            <div class="stat-capsule">
-              <div class="stat-capsule-label">HUMIDITÉ</div>
-              <div class="stat-capsule-val" id="modalHumiditeVal">--%</div>
-            </div>
+          <!-- 3 ONGLETS MODALE -->
+          <div class="modal-tabs-bar" id="modalTabsBar">
+            <button class="modal-tab-btn active" data-modal-tab="control">🎛️ Contrôle & Options</button>
+            <button class="modal-tab-btn" data-modal-tab="schedule">📅 Planification</button>
+            <button class="modal-tab-btn" data-modal-tab="history">📈 Historique 24h</button>
           </div>
 
-          <div class="modal-sparkline-card">
-            <div class="sparkline-header">
-              <span>ÉVOLUTION RÉCENTE</span>
-              <span id="modalSparklineCurrent">--°C</span>
-            </div>
-            <svg class="sparkline-svg" id="modalSparklineSvg" viewBox="0 0 320 38">
-              <defs>
-                <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.5"/>
-                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
-                </linearGradient>
-              </defs>
-              <path id="sparklineArea" d="" fill="url(#sparkGrad)"/>
-              <path id="sparklineLine" d="" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
-            </svg>
-          </div>
-
-          <!-- CARTE THERMOSTAT AVEC CURSEUR QUI MONTE ET QUI DESCEND -->
-          <div class="thermostat-vertical-card" id="modalThermostatCard">
-            <!-- Règle graduée en arrière-plan -->
-            <div class="scale-markers" id="modalScaleMarkers">
-              <div class="scale-line" data-temp="25"><span>25°</span></div>
-              <div class="scale-line" data-temp="20"><span>20°</span></div>
-              <div class="scale-line" data-temp="15"><span>15°</span></div>
-              <div class="scale-line" data-temp="10"><span>10°</span></div>
-              <div class="scale-line" data-temp="5"><span>5°</span></div>
+          <!-- ONGLET 1 : CONTRÔLE & OPTIONS -->
+          <div class="modal-tab-pane active" id="modalPaneControl">
+            <div class="modal-capsules-grid">
+              <div class="stat-capsule">
+                <div class="stat-capsule-label">ACTUEL</div>
+                <div class="stat-capsule-val" id="modalActuelVal">--°</div>
+              </div>
+              <div class="stat-capsule">
+                <div class="stat-capsule-label">HUMIDITÉ</div>
+                <div class="stat-capsule-val" id="modalHumiditeVal">--%</div>
+              </div>
             </div>
 
-            <!-- GROS BOUTON CURSEUR BLANC QUI GLISSE VERTICALEMENT -->
-            <div class="thermostat-sliding-cursor" id="thermostatSlidingCursor">
-              <div class="slider-pill-bar"></div>
-              <div class="target-temp-big" id="modalTargetBig">20.0</div>
-              <div class="target-consigne-label">CONSIGNE •</div>
-              <div class="cursor-step-row">
-                <button class="cursor-step-btn" id="btnCursorMinus" title="-0.5°C">−</button>
-                <button class="cursor-step-btn" id="btnCursorPlus" title="+0.5°C">+</button>
+            <div class="modal-sparkline-card">
+              <div class="sparkline-header">
+                <span>ÉVOLUTION RÉCENTE</span>
+                <span id="modalSparklineCurrent">--°C</span>
+              </div>
+              <svg class="sparkline-svg" id="modalSparklineSvg" viewBox="0 0 320 38">
+                <defs>
+                  <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.5"/>
+                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
+                  </linearGradient>
+                </defs>
+                <path id="sparklineArea" d="" fill="url(#sparkGrad)"/>
+                <path id="sparklineLine" d="" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
+              </svg>
+            </div>
+
+            <!-- CARTE THERMOSTAT AVEC CURSEUR QUI MONTE ET QUI DESCEND -->
+            <div class="thermostat-vertical-card" id="modalThermostatCard">
+              <!-- Règle graduée en arrière-plan -->
+              <div class="scale-markers" id="modalScaleMarkers">
+                <div class="scale-line" data-temp="25"><span>25°</span></div>
+                <div class="scale-line" data-temp="20"><span>20°</span></div>
+                <div class="scale-line" data-temp="15"><span>15°</span></div>
+                <div class="scale-line" data-temp="10"><span>10°</span></div>
+                <div class="scale-line" data-temp="5"><span>5°</span></div>
+              </div>
+
+              <!-- GROS BOUTON CURSEUR BLANC QUI GLISSE VERTICALEMENT -->
+              <div class="thermostat-sliding-cursor" id="thermostatSlidingCursor">
+                <div class="slider-pill-bar"></div>
+                <div class="target-temp-big" id="modalTargetBig">20.0</div>
+                <div class="target-consigne-label">CONSIGNE •</div>
+                <div class="cursor-step-row">
+                  <button class="cursor-step-btn" id="btnCursorMinus" title="-0.5°C">−</button>
+                  <button class="cursor-step-btn" id="btnCursorPlus" title="+0.5°C">+</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Durée de dérogation selector -->
+            <div class="duration-selector-row" id="durationPillsRow">
+              <button class="duration-pill active" data-duration="NEXT_TIME_BLOCK">⏰ Auto</button>
+              <button class="duration-pill" data-duration="1800">⏳ 30m</button>
+              <button class="duration-pill" data-duration="3600">⏳ 1h</button>
+              <button class="duration-pill" data-duration="7200">⏳ 2h</button>
+              <button class="duration-pill" data-duration="14400">⏳ 4h</button>
+              <button class="duration-pill" data-duration="MANUAL">♾️ Permanent</button>
+            </div>
+
+            <!-- Contrôles OFF / AUTO / ON -->
+            <div class="mode-controls-capsule">
+              <button class="mode-btn" id="modalModeOff">
+                <span>⏻</span>
+                <span>OFF</span>
+              </button>
+              <button class="mode-btn active" id="modalModeAuto">
+                <span>📅</span>
+                <span>AUTO</span>
+              </button>
+              <button class="mode-btn" id="modalModeHeat">
+                <span>🔥</span>
+                <span>ON</span>
+              </button>
+            </div>
+
+            <!-- Pied de page: Puissance & Sécurité -->
+            <div class="modal-bottom-pills">
+              <div class="footer-pill" id="modalPillPuissance">
+                <span class="footer-pill-icon">🔥</span>
+                <div class="footer-pill-text">
+                  <span class="footer-pill-label">PUISSANCE</span>
+                  <span class="footer-pill-val" id="modalValPuissance">0%</span>
+                </div>
+              </div>
+              <div class="footer-pill" id="modalPillSecurite">
+                <span class="footer-pill-icon">🔒</span>
+                <div class="footer-pill-text">
+                  <span class="footer-pill-label">SÉCURITÉ</span>
+                  <span class="footer-pill-val" id="modalValSecurite">ENFANT</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Options avancées Tado APK -->
+            <div class="modal-options-section">
+              <div class="modal-opt-card">
+                <div class="modal-opt-row">
+                  <div>
+                    <div class="modal-opt-title">🏃 Température Absent (Away)</div>
+                    <div class="modal-opt-sub">Consigne appliquée lorsque tout le monde quitte le domicile</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <input type="number" class="modal-opt-input" id="modalAwayTempInput" min="5" max="25" step="0.5" value="16.0" style="width:72px;" />
+                    <button class="modal-opt-btn primary" id="btnSaveAwayTemp">OK</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="modal-opt-card">
+                <div class="modal-opt-row">
+                  <div>
+                    <div class="modal-opt-title">⚡ Préchauffage anticipé (Early Start)</div>
+                    <div class="modal-opt-sub">Atteint la température cible à l'heure prévue au planning</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="modalEarlyStartToggle">
+                    <span class="slider-round"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="modal-opt-card">
+                <div class="modal-opt-row">
+                  <div>
+                    <div class="modal-opt-title">🪟 Détection fenêtre ouverte</div>
+                    <div class="modal-opt-sub">Coupe la chauffe en cas de chute brutale de température</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="modalOpenWinToggle" checked>
+                    <span class="slider-round"></span>
+                  </label>
+                </div>
+                <div class="modal-opt-row">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="modal-opt-sub">Durée (min) :</span>
+                    <input type="number" class="modal-opt-input" id="modalOpenWinTimeout" min="5" max="60" step="5" value="15" style="width:66px;" />
+                    <button class="modal-opt-btn" id="btnSaveOpenWin">Appliquer</button>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="modal-opt-btn" id="btnTriggerOpenWin">Activer</button>
+                    <button class="modal-opt-btn primary" id="btnAckOpenWin">✓ Acquitter</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="modal-opt-card">
+                <div class="modal-opt-title">🎛️ Commande manuelle par défaut</div>
+                <div class="modal-opt-row">
+                  <select class="modal-opt-select" id="modalDefaultOverlaySelect" style="flex:1;">
+                    <option value="NEXT_TIME_BLOCK">Jusqu'au prochain bloc (Auto)</option>
+                    <option value="MANUAL">Permanent (jusqu'à annulation)</option>
+                    <option value="TIMER">Minuterie fixe</option>
+                  </select>
+                  <button class="modal-opt-btn primary" id="btnSaveDefaultOverlay">OK</button>
+                </div>
+              </div>
+
+              <div class="modal-opt-card">
+                <div class="modal-opt-title">🌡️ Capteur de mesure de la pièce</div>
+                <div class="modal-opt-row">
+                  <select class="modal-opt-select" id="modalMeasuringDeviceSelect" style="flex:1;"></select>
+                  <button class="modal-opt-btn primary" id="btnSaveMeasuringDevice">OK</button>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Durée de dérogation selector -->
-          <div class="duration-selector-row" id="durationPillsRow">
-            <button class="duration-pill active" data-duration="NEXT_TIME_BLOCK">⏰ Auto</button>
-            <button class="duration-pill" data-duration="1800">⏳ 30m</button>
-            <button class="duration-pill" data-duration="3600">⏳ 1h</button>
-            <button class="duration-pill" data-duration="7200">⏳ 2h</button>
-            <button class="duration-pill" data-duration="14400">⏳ 4h</button>
-            <button class="duration-pill" data-duration="MANUAL">♾️ Permanent</button>
+          <!-- ONGLET 2 : PLANIFICATION -->
+          <div class="modal-tab-pane" id="modalPaneSchedule">
+            <div class="modal-opt-card">
+              <div class="modal-opt-row">
+                <span class="modal-opt-title">Type de semaine</span>
+                <select class="modal-opt-select" id="schedTimetableTypeSelect">
+                  <option value="ONE_DAY">Tous les jours</option>
+                  <option value="THREE_DAY">Semaine / Week-end</option>
+                  <option value="SEVEN_DAY">7 jours séparés</option>
+                </select>
+              </div>
+              <div class="sched-days-row" id="schedDaysRow"></div>
+            </div>
+
+            <div class="sched-blocks-list" id="schedBlocksList"></div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="modal-opt-btn" id="btnSchedAddBlock" style="flex:1;">+ Ajouter un créneau</button>
+              <button class="modal-opt-btn primary" id="btnSchedSave" style="flex:1;">💾 Enregistrer le planning</button>
+            </div>
+            <div id="schedStatusMsg" style="font-size:11px;text-align:center;color:rgba(255,255,255,0.85);"></div>
           </div>
 
-          <!-- Contrôles OFF / AUTO / ON -->
-          <div class="mode-controls-capsule">
-            <button class="mode-btn" id="modalModeOff">
-              <span>⏻</span>
-              <span>OFF</span>
-            </button>
-            <button class="mode-btn active" id="modalModeAuto">
-              <span>📅</span>
-              <span>AUTO</span>
-            </button>
-            <button class="mode-btn" id="modalModeHeat">
-              <span>🔥</span>
-              <span>ON</span>
-            </button>
-          </div>
-
-          <!-- Pied de page: Puissance & Sécurité -->
-          <div class="modal-bottom-pills">
-            <div class="footer-pill" id="modalPillPuissance">
-              <span class="footer-pill-icon">🔥</span>
-              <div class="footer-pill-text">
-                <span class="footer-pill-label">PUISSANCE</span>
-                <span class="footer-pill-val" id="modalValPuissance">0%</span>
+          <!-- ONGLET 3 : HISTORIQUE 24H -->
+          <div class="modal-tab-pane" id="modalPaneHistory">
+            <div class="modal-opt-card">
+              <div class="modal-opt-row">
+                <span class="modal-opt-title">📅 Date du rapport 24h</span>
+                <input type="date" class="modal-opt-input" id="modalHistoryDate" />
               </div>
             </div>
-            <div class="footer-pill" id="modalPillSecurite">
-              <span class="footer-pill-icon">🔒</span>
-              <div class="footer-pill-text">
-                <span class="footer-pill-label">SÉCURITÉ</span>
-                <span class="footer-pill-val" id="modalValSecurite">ENFANT</span>
+            <div class="history-kpi-grid" id="modalHistoryKpis"></div>
+            <div class="history-chart-card" id="modalHistoryChartContainer">
+              <div style="text-align:center;font-size:12px;color:rgba(255,255,255,0.7);padding:24px 0;">
+                Sélectionnez une date pour afficher l'historique 24h.
               </div>
             </div>
           </div>
@@ -2620,6 +3219,10 @@ class DomolinkTadoPanel extends HTMLElement {
   }
 
   _bindEvents() {
+    this.querySelector("#btnHaToggleMenu")?.addEventListener("click", () => {
+      this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
+    });
+
     const title = this.querySelector(".domolink-tado-title");
     if (title) {
       let clicks = [];
@@ -2865,6 +3468,109 @@ class DomolinkTadoPanel extends HTMLElement {
     this.querySelector("#btnSaveLabels")?.addEventListener("click", () => {
       this._saveAllLabelsFromDraft();
     });
+
+    // ── Modale : Navigation 3 onglets ──
+    this.querySelectorAll("#modalTabsBar .modal-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._switchModalTab(btn.dataset.modalTab);
+      });
+    });
+
+    // ── Modale Onglet 1 : Options Tado APK ──
+    this.querySelector("#btnSaveAwayTemp")?.addEventListener("click", async () => {
+      if (!this._activeModalZone) return;
+      const val = parseFloat(this.querySelector("#modalAwayTempInput")?.value);
+      if (isNaN(val)) return;
+      await this._wsOrService(
+        "domolink_tado/set_away_temperature",
+        { zone_id: this._activeModalZone.zone_id, away_temp: val, temperature: val },
+        "set_away_temperature",
+        { zone_id: this._activeModalZone.zone_id, away_temp: val }
+      );
+      this._flashBtn(this.querySelector("#btnSaveAwayTemp"), "✓");
+    });
+
+    this.querySelector("#modalEarlyStartToggle")?.addEventListener("change", async (e) => {
+      if (!this._activeModalZone) return;
+      const enabled = !!e.target.checked;
+      await this._wsOrService(
+        "domolink_tado/set_early_start",
+        { zone_id: this._activeModalZone.zone_id, enabled },
+        "set_early_start",
+        { zone_id: this._activeModalZone.zone_id, enabled }
+      );
+    });
+
+    this.querySelector("#modalOpenWinToggle")?.addEventListener("change", async () => {
+      await this._saveOpenWindowConfig();
+    });
+    this.querySelector("#btnSaveOpenWin")?.addEventListener("click", async () => {
+      await this._saveOpenWindowConfig();
+      this._flashBtn(this.querySelector("#btnSaveOpenWin"), "✓");
+    });
+    this.querySelector("#btnTriggerOpenWin")?.addEventListener("click", async () => {
+      if (!this._activeModalZone) return;
+      await this._wsOrService(
+        "domolink_tado/activate_open_window",
+        { zone_id: this._activeModalZone.zone_id },
+        "activate_open_window",
+        { zone_id: this._activeModalZone.zone_id }
+      );
+      this._flashBtn(this.querySelector("#btnTriggerOpenWin"), "✓");
+    });
+    this.querySelector("#btnAckOpenWin")?.addEventListener("click", async () => {
+      if (!this._activeModalZone) return;
+      await this._acknowledgeOpenWindow(this._activeModalZone);
+      this._flashBtn(this.querySelector("#btnAckOpenWin"), "✓");
+    });
+
+    this.querySelector("#btnSaveDefaultOverlay")?.addEventListener("click", async () => {
+      if (!this._activeModalZone) return;
+      const mode = this.querySelector("#modalDefaultOverlaySelect")?.value || "NEXT_TIME_BLOCK";
+      await this._wsOrService(
+        "domolink_tado/set_default_overlay",
+        { zone_id: this._activeModalZone.zone_id, termination_mode: mode, type: mode },
+        "set_default_overlay",
+        { zone_id: this._activeModalZone.zone_id, termination_mode: mode }
+      );
+      this._flashBtn(this.querySelector("#btnSaveDefaultOverlay"), "✓");
+    });
+
+    this.querySelector("#btnSaveMeasuringDevice")?.addEventListener("click", async () => {
+      if (!this._activeModalZone) return;
+      const serial = this.querySelector("#modalMeasuringDeviceSelect")?.value;
+      if (!serial) return;
+      await this._wsOrService(
+        "domolink_tado/set_measuring_device",
+        { zone_id: this._activeModalZone.zone_id, device_serial: serial, serial_number: serial },
+        "set_measuring_device",
+        { zone_id: this._activeModalZone.zone_id, device_serial: serial }
+      );
+      this._flashBtn(this.querySelector("#btnSaveMeasuringDevice"), "✓");
+    });
+
+    // ── Modale Onglet 2 : Planification ──
+    this.querySelector("#schedTimetableTypeSelect")?.addEventListener("change", (e) => {
+      this._onScheduleTypeChange(e.target.value);
+    });
+    this.querySelector("#btnSchedAddBlock")?.addEventListener("click", () => {
+      this._addScheduleBlock();
+    });
+    this.querySelector("#btnSchedSave")?.addEventListener("click", () => {
+      this._saveZoneSchedule();
+    });
+
+    // ── Modale Onglet 3 : Historique 24h ──
+    const histDateEl = this.querySelector("#modalHistoryDate");
+    if (histDateEl) {
+      histDateEl.value = this._historyDate;
+      histDateEl.addEventListener("change", (e) => {
+        this._historyDate = e.target.value || new Date().toISOString().slice(0, 10);
+        if (this._activeModalZone) {
+          this._loadZoneHistory(this._activeModalZone, this._historyDate);
+        }
+      });
+    }
   }
 
   _updateScaleMarkers(z) {
@@ -3063,6 +3769,9 @@ class DomolinkTadoPanel extends HTMLElement {
   _openModal(zone) {
     this._activeModalZone = zone;
     this._activeModalZoneId = zone.zone_id;
+    this._scheduleDraft = null;
+    this._historyReport = null;
+    this._switchModalTab("control");
     this._updateModalView(zone, true);
     const overlay = this.querySelector("#roomModalOverlay");
     if (overlay) overlay.classList.add("open");
@@ -3130,6 +3839,45 @@ class DomolinkTadoPanel extends HTMLElement {
       valSecurite.textContent = z.child_locked ? "VERROUILLÉ" : "DÉVERROUILLÉ";
     }
 
+    // Sync Onglet 1 : Options avancées
+    const awayInput = this.querySelector("#modalAwayTempInput");
+    if (awayInput && document.activeElement !== awayInput) {
+      awayInput.value = z.away_temp != null ? parseFloat(z.away_temp).toFixed(1) : "16.0";
+    }
+    const earlyToggle = this.querySelector("#modalEarlyStartToggle");
+    if (earlyToggle) earlyToggle.checked = !!z.early_start;
+
+    const openWinToggle = this.querySelector("#modalOpenWinToggle");
+    if (openWinToggle) openWinToggle.checked = z.open_window_enabled !== false;
+
+    const openWinTimeout = this.querySelector("#modalOpenWinTimeout");
+    if (openWinTimeout && document.activeElement !== openWinTimeout) {
+      openWinTimeout.value = z.open_window_timeout != null ? parseInt(z.open_window_timeout, 10) : 15;
+    }
+
+    const overlaySel = this.querySelector("#modalDefaultOverlaySelect");
+    if (overlaySel) {
+      const ovType = typeof z.default_overlay === "string"
+        ? z.default_overlay
+        : (z.default_overlay?.type || z.default_overlay?.termination?.type || "NEXT_TIME_BLOCK");
+      overlaySel.value = ["NEXT_TIME_BLOCK", "MANUAL", "TIMER"].includes(ovType) ? ovType : "NEXT_TIME_BLOCK";
+    }
+
+    const measSel = this.querySelector("#modalMeasuringDeviceSelect");
+    if (measSel) {
+      const devs = z.devices || [];
+      if (devs.length > 0) {
+        measSel.innerHTML = devs.map((d) => {
+          const sn = d.serial || d.serial_number || d.serialNo || "";
+          const dt = d.device_type || d.type || "Tado";
+          return `<option value="${sn}">${dt} (${sn})</option>`;
+        }).join("");
+        if (z.measuring_device) measSel.value = z.measuring_device;
+      } else {
+        measSel.innerHTML = `<option value="">Aucun appareil détecté</option>`;
+      }
+    }
+
     this._renderSparkline(z);
   }
 
@@ -3183,6 +3931,393 @@ class DomolinkTadoPanel extends HTMLElement {
     if (this._hass) {
       this._hass.callService(domain, service, data);
     }
+  }
+
+  async _wsOrService(wsType, wsPayload, serviceName, serviceData) {
+    if (!this._hass) return null;
+    if (typeof this._hass.callWS === "function") {
+      try {
+        return await this._hass.callWS({ type: wsType, ...wsPayload });
+      } catch (err) {
+        if (serviceName && (err?.code === "unknown_command" || String(err?.message || "").includes("unknown_command"))) {
+          return this._hass.callService("domolink_tado", serviceName, serviceData || wsPayload);
+        }
+        return null;
+      }
+    }
+    if (serviceName) {
+      return this._hass.callService("domolink_tado", serviceName, serviceData || wsPayload);
+    }
+    return null;
+  }
+
+  _flashBtn(btn, label = "✓") {
+    if (!btn) return;
+    const orig = btn.textContent;
+    btn.textContent = label;
+    setTimeout(() => { btn.textContent = orig; }, 1600);
+  }
+
+  async _fetchDevSnapshotSilent() {
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const snap = await this._hass.callWS({ type: "domolink_tado/get_dev_snapshot" });
+        if (snap) {
+          this._devSnapshot = snap;
+          this._updateData();
+          if (this._activeTab === "settings") {
+            this._renderApkSettingsCards(this._extractData());
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  _getAirComfortBadge(ac) {
+    if (!ac) return null;
+    if (typeof ac === "string") {
+      const low = ac.toLowerCase();
+      if (low.includes("humid")) return { label: "Humide", icon: "💧", cls: "ac-humid" };
+      if (low.includes("sec") || low.includes("dry")) return { label: "Sec", icon: "🏜️", cls: "ac-dry" };
+      if (low.includes("chaud") || low.includes("hot")) return { label: "Chaud", icon: "🌡️", cls: "ac-hot" };
+      if (low.includes("froid") || low.includes("cold")) return { label: "Froid", icon: "❄️", cls: "ac-cold" };
+      return { label: ac, icon: "🍃", cls: "ac-fresh" };
+    }
+    const rawLabel = ac.label || ac.comfort_label || ac.status;
+    if (rawLabel) return this._getAirComfortBadge(String(rawLabel));
+    const hum = String(ac.humidityLevel || ac.humidity_level || "").toUpperCase();
+    const tmp = String(ac.temperatureLevel || ac.temperature_level || "").toUpperCase();
+    const fresh = String(ac.freshness?.value || ac.freshness || "").toUpperCase();
+    if (hum === "HUMID") return { label: "Humide", icon: "💧", cls: "ac-humid" };
+    if (hum === "DRY") return { label: "Sec", icon: "🏜️", cls: "ac-dry" };
+    if (tmp === "HOT") return { label: "Chaud", icon: "🌡️", cls: "ac-hot" };
+    if (tmp === "COLD") return { label: "Froid", icon: "❄️", cls: "ac-cold" };
+    if (fresh === "FRESH" || (tmp === "COMFY" && hum === "COMFY")) return { label: "Frais", icon: "🍃", cls: "ac-fresh" };
+    if (fresh === "FAIR" || fresh === "STALE") return { label: fresh === "STALE" ? "Sec" : "Frais", icon: "🍃", cls: "ac-fresh" };
+    return null;
+  }
+
+  async _acknowledgeOpenWindow(zone) {
+    if (!zone) return;
+    await this._wsOrService(
+      "domolink_tado/acknowledge_open_window",
+      { zone_id: zone.zone_id, entity_id: zone.entity_id },
+      "acknowledge_open_window",
+      { zone_id: zone.zone_id, entity_id: zone.entity_id }
+    );
+  }
+
+  async _saveOpenWindowConfig() {
+    if (!this._activeModalZone) return;
+    const enabled = !!this.querySelector("#modalOpenWinToggle")?.checked;
+    const timeoutMin = parseInt(this.querySelector("#modalOpenWinTimeout")?.value || "15", 10) || 15;
+    await this._wsOrService(
+      "domolink_tado/set_open_window_detection",
+      { zone_id: this._activeModalZone.zone_id, enabled, timeout_seconds: timeoutMin * 60, timeout_minutes: timeoutMin },
+      "set_open_window_detection",
+      { zone_id: this._activeModalZone.zone_id, enabled, timeout_seconds: timeoutMin * 60 }
+    );
+  }
+
+  _switchModalTab(tab) {
+    this._modalActiveTab = tab || "control";
+    this.querySelectorAll("#modalTabsBar .modal-tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.modalTab === this._modalActiveTab);
+    });
+    this.querySelector("#modalPaneControl")?.classList.toggle("active", this._modalActiveTab === "control");
+    this.querySelector("#modalPaneSchedule")?.classList.toggle("active", this._modalActiveTab === "schedule");
+    this.querySelector("#modalPaneHistory")?.classList.toggle("active", this._modalActiveTab === "history");
+
+    if (this._modalActiveTab === "schedule" && this._activeModalZone) {
+      this._loadZoneSchedule(this._activeModalZone);
+    } else if (this._modalActiveTab === "history" && this._activeModalZone) {
+      this._loadZoneHistory(this._activeModalZone, this._historyDate);
+    } else if (this._modalActiveTab === "control" && this._activeModalZone) {
+      setTimeout(() => this._setCursorPosition(this._activeModalZone.target_num, false), 30);
+    }
+  }
+
+  _getScheduleDaysForType(ttType) {
+    if (ttType === "ONE_DAY") return [{ key: "MONDAY_TO_SUNDAY", label: "Tous les jours" }];
+    if (ttType === "THREE_DAY") {
+      return [
+        { key: "MONDAY_TO_FRIDAY", label: "Lun - Ven" },
+        { key: "SATURDAY", label: "Samedi" },
+        { key: "SUNDAY", label: "Dimanche" },
+      ];
+    }
+    return [
+      { key: "MONDAY", label: "Lun" },
+      { key: "TUESDAY", label: "Mar" },
+      { key: "WEDNESDAY", label: "Mer" },
+      { key: "THURSDAY", label: "Jeu" },
+      { key: "FRIDAY", label: "Ven" },
+      { key: "SATURDAY", label: "Sam" },
+      { key: "SUNDAY", label: "Dim" },
+    ];
+  }
+
+  async _loadZoneSchedule(zone) {
+    const statusEl = this.querySelector("#schedStatusMsg");
+    if (statusEl) statusEl.textContent = "Chargement du planning...";
+    let res = null;
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        res = await this._hass.callWS({ type: "domolink_tado/get_zone_schedule", zone_id: zone.zone_id });
+      }
+    } catch (_) {}
+
+    const timetableType = res?.timetable_type || res?.type || "ONE_DAY";
+    const days = this._getScheduleDaysForType(timetableType);
+    const blocksByDay = {};
+    for (const d of days) {
+      const raw = res?.blocks_by_day?.[d.key] || res?.schedule?.[d.key] || res?.blocks || [];
+      blocksByDay[d.key] = Array.isArray(raw) && raw.length > 0
+        ? raw.map((b) => ({
+            start: b.start || "07:00",
+            end: b.end || "22:00",
+            temp: b.setting?.power === "OFF" ? 5.0 : (b.temp ?? b.temperature ?? b.setting?.temperature?.celsius ?? 20.0),
+          }))
+        : [{ start: "07:00", end: "22:00", temp: 20.0 }, { start: "22:00", end: "07:00", temp: 17.0 }];
+    }
+
+    this._scheduleDraft = { timetable_type: timetableType, blocks_by_day: blocksByDay };
+    this._scheduleSelectedDay = days[0].key;
+    const sel = this.querySelector("#schedTimetableTypeSelect");
+    if (sel) sel.value = timetableType;
+    if (statusEl) statusEl.textContent = res ? "" : "Modèle par défaut prêt à être enregistré.";
+    this._renderScheduleEditor();
+  }
+
+  _onScheduleTypeChange(newType) {
+    const days = this._getScheduleDaysForType(newType);
+    const oldBlocks = this._scheduleDraft?.blocks_by_day?.[this._scheduleSelectedDay] || [
+      { start: "07:00", end: "22:00", temp: 20.0 },
+    ];
+    const blocksByDay = {};
+    for (const d of days) {
+      blocksByDay[d.key] = (this._scheduleDraft?.blocks_by_day?.[d.key] || oldBlocks).map((b) => ({ ...b }));
+    }
+    this._scheduleDraft = { timetable_type: newType, blocks_by_day: blocksByDay };
+    this._scheduleSelectedDay = days[0].key;
+    this._renderScheduleEditor();
+  }
+
+  _renderScheduleEditor() {
+    if (!this._scheduleDraft) return;
+    const daysRow = this.querySelector("#schedDaysRow");
+    const listEl = this.querySelector("#schedBlocksList");
+    const days = this._getScheduleDaysForType(this._scheduleDraft.timetable_type);
+
+    if (daysRow) {
+      daysRow.innerHTML = days.map((d) => `
+        <button class="sched-day-pill ${d.key === this._scheduleSelectedDay ? "active" : ""}" data-day="${d.key}">${d.label}</button>
+      `).join("");
+      daysRow.querySelectorAll(".sched-day-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this._scheduleSelectedDay = btn.dataset.day;
+          this._renderScheduleEditor();
+        });
+      });
+    }
+
+    if (listEl) {
+      const blocks = this._scheduleDraft.blocks_by_day[this._scheduleSelectedDay] || [];
+      if (blocks.length === 0) {
+        listEl.innerHTML = `<div style="text-align:center;font-size:12px;color:rgba(255,255,255,0.7);padding:14px;">Aucun créneau pour ce jour.</div>`;
+        return;
+      }
+      listEl.innerHTML = blocks.map((b, idx) => `
+        <div class="sched-block-row" data-idx="${idx}">
+          <input type="time" class="sched-input-start" value="${b.start}" title="Début HH:MM" />
+          <input type="time" class="sched-input-end" value="${b.end}" title="Fin HH:MM" />
+          <input type="number" class="sched-input-temp" min="5" max="25" step="0.5" value="${parseFloat(b.temp).toFixed(1)}" title="Température °C" />
+          <button class="modal-opt-btn danger sched-del-btn" title="Supprimer">✕</button>
+        </div>
+      `).join("");
+
+      listEl.querySelectorAll(".sched-block-row").forEach((row) => {
+        const idx = parseInt(row.dataset.idx, 10);
+        row.querySelector(".sched-input-start")?.addEventListener("change", (e) => {
+          blocks[idx].start = e.target.value;
+        });
+        row.querySelector(".sched-input-end")?.addEventListener("change", (e) => {
+          blocks[idx].end = e.target.value;
+        });
+        row.querySelector(".sched-input-temp")?.addEventListener("change", (e) => {
+          blocks[idx].temp = parseFloat(e.target.value) || 20.0;
+        });
+        row.querySelector(".sched-del-btn")?.addEventListener("click", () => {
+          blocks.splice(idx, 1);
+          this._renderScheduleEditor();
+        });
+      });
+    }
+  }
+
+  _addScheduleBlock() {
+    if (!this._scheduleDraft || !this._scheduleSelectedDay) return;
+    const blocks = this._scheduleDraft.blocks_by_day[this._scheduleSelectedDay] || [];
+    const lastEnd = blocks.length > 0 ? blocks[blocks.length - 1].end : "08:00";
+    blocks.push({ start: lastEnd, end: "22:00", temp: 20.0 });
+    this._scheduleDraft.blocks_by_day[this._scheduleSelectedDay] = blocks;
+    this._renderScheduleEditor();
+  }
+
+  async _saveZoneSchedule() {
+    if (!this._activeModalZone || !this._scheduleDraft) return;
+    const statusEl = this.querySelector("#schedStatusMsg");
+    if (statusEl) statusEl.textContent = "Enregistrement en cours...";
+    try {
+      await this._wsOrService(
+        "domolink_tado/save_zone_schedule",
+        {
+          zone_id: this._activeModalZone.zone_id,
+          timetable_type: this._scheduleDraft.timetable_type,
+          blocks_by_day: this._scheduleDraft.blocks_by_day,
+        },
+        "save_zone_schedule",
+        {
+          zone_id: this._activeModalZone.zone_id,
+          timetable_type: this._scheduleDraft.timetable_type,
+          blocks_by_day: this._scheduleDraft.blocks_by_day,
+        }
+      );
+      if (statusEl) statusEl.textContent = "✓ Planning enregistré avec succès !";
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Erreur : ${err?.message || err}`;
+    }
+  }
+
+  async _loadZoneHistory(zone, dateStr) {
+    const container = this.querySelector("#modalHistoryChartContainer");
+    const kpiGrid = this.querySelector("#modalHistoryKpis");
+    if (container) {
+      container.innerHTML = `<div style="text-align:center;font-size:12px;color:rgba(255,255,255,0.75);padding:24px 0;">Chargement du rapport du ${dateStr}...</div>`;
+    }
+    if (kpiGrid) kpiGrid.innerHTML = "";
+
+    let report = null;
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        report = await this._hass.callWS({
+          type: "domolink_tado/get_day_report",
+          zone_id: zone.zone_id,
+          date: dateStr,
+        });
+      }
+    } catch (_) {
+      report = null;
+    }
+    this._renderHistoryChart(report, zone);
+  }
+
+  _renderHistoryChart(report, zone) {
+    const container = this.querySelector("#modalHistoryChartContainer");
+    const kpiGrid = this.querySelector("#modalHistoryKpis");
+    if (!container) return;
+
+    const tempPtsRaw = report?.measuredData?.insideTemperature?.dataPoints || report?.temperature_points || [];
+    const humPtsRaw = report?.measuredData?.humidity?.dataPoints || report?.humidity_points || [];
+    const heatRaw = report?.callForHeat?.dataIntervals || report?.heating_intervals || [];
+
+    if (!tempPtsRaw.length && !humPtsRaw.length) {
+      container.innerHTML = `<div style="text-align:center;font-size:12px;color:rgba(255,255,255,0.75);padding:24px 0;">Aucune donnée d'historique disponible pour cette date (${zone?.name || ""}).</div>`;
+      return;
+    }
+
+    const temps = tempPtsRaw.map((p) => p.value?.celsius ?? p.value ?? p.temperature ?? 20);
+    const hums = humPtsRaw.map((p) => (p.value?.percentage != null ? p.value.percentage : (typeof p.value === "number" && p.value <= 1 ? p.value * 100 : p.value ?? p.humidity ?? 50)));
+
+    const minT = temps.length ? Math.floor(Math.min(...temps) - 1) : 15;
+    const maxT = temps.length ? Math.ceil(Math.max(...temps) + 1) : 25;
+    const rangeT = Math.max(2, maxT - minT);
+
+    const W = 420;
+    const H = 175;
+    const padL = 32;
+    const padR = 32;
+    const padT = 14;
+    const padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const toTimeRatio = (ts, idx, total) => {
+      if (ts) {
+        const d = new Date(ts);
+        if (!isNaN(d.getTime())) {
+          return (d.getHours() * 60 + d.getMinutes()) / 1440;
+        }
+      }
+      return total > 1 ? idx / (total - 1) : 0;
+    };
+
+    const heatRects = heatRaw.map((iv) => {
+      const val = String(iv.value || iv.level || "").toUpperCase();
+      if (val === "NONE" || val === "OFF" || iv.value === 0) return "";
+      const r1 = toTimeRatio(iv.from || iv.start, 0, 1);
+      const r2 = toTimeRatio(iv.to || iv.end, 1, 1);
+      const x = padL + Math.max(0, r1) * plotW;
+      const w = Math.max(2, (Math.min(1, r2) - Math.max(0, r1)) * plotW);
+      const op = val === "HIGH" ? "0.28" : (val === "MEDIUM" ? "0.18" : "0.11");
+      return `<rect x="${x.toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${plotH}" fill="#f59e0b" opacity="${op}" rx="2"/>`;
+    }).join("");
+
+    const tempPath = temps.map((t, i) => {
+      const r = toTimeRatio(tempPtsRaw[i]?.timestamp, i, temps.length);
+      const x = padL + r * plotW;
+      const y = padT + plotH - ((t - minT) / rangeT) * plotH;
+      return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    }).join(" ");
+
+    const humPath = hums.map((h, i) => {
+      const r = toTimeRatio(humPtsRaw[i]?.timestamp, i, hums.length);
+      const x = padL + r * plotW;
+      const y = padT + plotH - (Math.max(0, Math.min(100, h)) / 100) * plotH;
+      return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    }).join(" ");
+
+    if (kpiGrid) {
+      const avgT = temps.length ? (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1) : "--";
+      const maxValT = temps.length ? Math.max(...temps).toFixed(1) : "--";
+      const avgH = hums.length ? Math.round(hums.reduce((a, b) => a + b, 0) / hums.length) : "--";
+      kpiGrid.innerHTML = `
+        <div class="history-kpi-box">
+          <div class="history-kpi-label">T° Moy / Max</div>
+          <div class="history-kpi-val" style="color:#38bdf8;">${avgT}° / ${maxValT}°</div>
+        </div>
+        <div class="history-kpi-box">
+          <div class="history-kpi-label">Humidité Moy</div>
+          <div class="history-kpi-val" style="color:#a78bfa;">${avgH}%</div>
+        </div>
+        <div class="history-kpi-box">
+          <div class="history-kpi-label">Phases Chauffe</div>
+          <div class="history-kpi-val" style="color:#fbbf24;">${heatRaw.filter((iv) => iv.value && iv.value !== "NONE").length}</div>
+        </div>
+      `;
+    }
+
+    container.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+        ${heatRects}
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+        <text x="${padL - 4}" y="${padT + 8}" text-anchor="end" fill="#38bdf8" font-size="9" font-weight="700">${maxT}°</text>
+        <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" fill="#38bdf8" font-size="9" font-weight="700">${minT}°</text>
+        <text x="${W - padR + 4}" y="${padT + 8}" text-anchor="start" fill="#a78bfa" font-size="9" font-weight="700">100%</text>
+        <text x="${W - padR + 4}" y="${padT + plotH}" text-anchor="start" fill="#a78bfa" font-size="9" font-weight="700">0%</text>
+        ${[0, 6, 12, 18, 24].map((h) => {
+          const x = padL + (h / 24) * plotW;
+          return `<text x="${x.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="rgba(255,255,255,0.55)" font-size="9" font-weight="700">${String(h).padStart(2, "0")}h</text>`;
+        }).join("")}
+        ${humPath ? `<path d="${humPath}" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="4 3" stroke-linecap="round"/>` : ""}
+        ${tempPath ? `<path d="${tempPath}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>` : ""}
+      </svg>
+      <div style="display:flex;justify-content:center;gap:14px;font-size:10px;font-weight:700;margin-top:6px;color:rgba(255,255,255,0.75);">
+        <span><span style="color:#38bdf8;">━━</span> Température (°C)</span>
+        <span><span style="color:#a78bfa;">╌╌</span> Humidité (%)</span>
+        <span><span style="color:#f59e0b;">▮</span> Chauffe</span>
+      </div>
+    `;
   }
 
   _updateData() {
@@ -3378,7 +4513,9 @@ class DomolinkTadoPanel extends HTMLElement {
       const isVisible = this._selectedLabel === "__ALL__" || z.labels.includes(this._selectedLabel);
       card.style.display = isVisible ? "flex" : "none";
 
-      const sig = `${z.name}|${z.current_temp}|${z.target_temp}|${z.state}|${z.heating_power}|${z.open_window}|${z.child_locked}|${z.labels.join(",")}|${z.primary_device_type}|${z.control_status}`;
+      const acBadge = this._getAirComfortBadge(z.air_comfort);
+      const acKey = acBadge ? acBadge.label : "";
+      const sig = `${z.name}|${z.current_temp}|${z.target_temp}|${z.state}|${z.heating_power}|${z.open_window}|${z.child_locked}|${z.early_start}|${acKey}|${z.labels.join(",")}|${z.primary_device_type}|${z.control_status}`;
       if (card._sig !== sig) {
         card._sig = sig;
 
@@ -3392,6 +4529,8 @@ class DomolinkTadoPanel extends HTMLElement {
               <span class="current-temp-label">${z.current_temp}°C</span>
             </div>
             <div class="room-indicators">
+              ${acBadge ? `<span class="indicator-badge ${acBadge.cls}" title="Qualité de l'air : ${acBadge.label}">${acBadge.icon} ${acBadge.label}</span>` : ""}
+              ${z.early_start ? `<span class="indicator-badge early-start" title="Préchauffage anticipé actif">⚡ Préchauff.</span>` : ""}
               ${z.open_window ? `<span class="indicator-badge window">🪟 Ouverte</span>` : ""}
               ${z.is_heating ? `<span class="indicator-badge flame">🔥 ${z.heating_power}%</span>` : ""}
               ${z.child_locked ? `<span class="indicator-badge">🔒</span>` : ""}
@@ -3409,6 +4548,7 @@ class DomolinkTadoPanel extends HTMLElement {
               <span class="quick-target-val">${z.state === "off" ? "Éteinte" : `${z.target_temp}°`}</span>
               <button class="quick-step-btn btn-quick-plus" title="Monter de 0.5°C">+</button>
             </div>
+            ${z.open_window ? `<button class="quick-ack-window-btn" title="Acquitter la détection fenêtre ouverte">✓ Acquitter fenêtre</button>` : ""}
           </div>
 
           <div class="room-card-actions">
@@ -3417,6 +4557,11 @@ class DomolinkTadoPanel extends HTMLElement {
             <button class="room-action-btn btn-room-heat" title="Chauffe">🔥</button>
           </div>
         `;
+
+        card.querySelector(".quick-ack-window-btn")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this._acknowledgeOpenWindow(z);
+        });
 
         card.querySelector(".btn-quick-minus")?.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -3893,6 +5038,194 @@ class DomolinkTadoPanel extends HTMLElement {
         `
         )
         .join("");
+    }
+
+    this._renderApkSettingsCards(data);
+  }
+
+  _renderApkSettingsCards(data) {
+    const snap = this._devSnapshot || {};
+
+    // 1. Qualité de l'Air & Aération (airComfort)
+    const acContainer = this.querySelector("#airComfortContainer");
+    const acSummaryPill = this.querySelector("#airComfortSummaryPill");
+    if (acContainer) {
+      const acGlobal = snap.air_comfort || snap.airComfort || {};
+      const comfortZones = data.zones.filter((z) => z.air_comfort);
+      if (acSummaryPill) {
+        const homeFresh = acGlobal.freshness?.value || acGlobal.home_freshness || (comfortZones.length ? "Surveillé" : "En attente");
+        acSummaryPill.textContent = homeFresh;
+      }
+      if (comfortZones.length > 0) {
+        acContainer.innerHTML = comfortZones.map((z) => {
+          const badge = this._getAirComfortBadge(z.air_comfort) || { label: "Frais", icon: "🍃", cls: "ac-fresh" };
+          const advice = z.air_comfort?.advice || z.air_comfort?.message || "";
+          return `
+            <div class="apk-item-card">
+              <div class="apk-item-top">
+                <span style="font-weight:800;font-size:14px;color:#fff;">${z.name}</span>
+                <span class="indicator-badge ${badge.cls}">${badge.icon} ${badge.label}</span>
+              </div>
+              <div style="font-size:12px;color:#94a3b8;">
+                Temp : <b style="color:#fff;">${z.current_temp}°C</b> • Humidité : <b style="color:#fff;">${z.humidity}</b>
+              </div>
+              ${advice ? `<div style="font-size:11px;color:#38bdf8;">${advice}</div>` : ""}
+            </div>
+          `;
+        }).join("");
+      } else {
+        acContainer.innerHTML = `<div style="font-size:13px;color:#94a3b8;">Aucune donnée Air Comfort remontée pour le moment.</div>`;
+      }
+    }
+
+    // 2. Mobiles & Géolocalisation (mobileDevices)
+    const mobContainer = this.querySelector("#mobileDevicesContainer");
+    if (mobContainer) {
+      const mobs = snap.mobile_devices || snap.mobileDevices || [];
+      if (mobs.length > 0) {
+        mobContainer.innerHTML = mobs.map((m) => {
+          const devId = m.id || m.device_id || m.name;
+          const isHome = m.location?.atHome ?? m.at_home ?? m.atHome ?? false;
+          const geoOn = m.settings?.geoTrackingEnabled ?? m.geo_tracking_enabled ?? true;
+          const model = m.deviceMetadata?.model || m.model || m.os || "Mobile";
+          return `
+            <div class="apk-item-card">
+              <div class="apk-item-top">
+                <div>
+                  <div style="font-weight:800;font-size:14px;color:#fff;">📱 ${m.name || devId}</div>
+                  <div style="font-size:11px;color:#94a3b8;">${model}</div>
+                </div>
+                <span class="dev-pill ${isHome ? "ok" : "warn"}">${isHome ? "🏠 À la maison" : "🚶 Absent"}</span>
+              </div>
+              <div class="apk-item-top" style="margin-top:4px;">
+                <span style="font-size:12px;color:#cbd5e1;">GeoTracking Tado</span>
+                <label class="switch">
+                  <input type="checkbox" class="mobile-geotrack-toggle" data-device-id="${devId}" ${geoOn ? "checked" : ""}>
+                  <span class="slider-round"></span>
+                </label>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        mobContainer.querySelectorAll(".mobile-geotrack-toggle").forEach((inp) => {
+          inp.addEventListener("change", async (e) => {
+            await this._wsOrService(
+              "domolink_tado/set_mobile_geotracking",
+              { device_id: inp.dataset.deviceId, enabled: !!e.target.checked },
+              "set_mobile_geotracking",
+              { device_id: inp.dataset.deviceId, enabled: !!e.target.checked }
+            );
+          });
+        });
+      } else {
+        mobContainer.innerHTML = `<div style="font-size:13px;color:#94a3b8;">Aucun appareil mobile Tado enregistré.</div>`;
+      }
+    }
+
+    // 3. Pompe à chaleur & Loi d'eau
+    const hpCard = this.querySelector("#heatPumpSettingsCard");
+    const hpContainer = this.querySelector("#heatPumpContainer");
+    const hpState = snap.heat_pump_state || snap.heatPumpState || null;
+    const flowOpt = snap.flow_temp_opt || snap.flowTempOpt || null;
+    if (hpCard && hpContainer) {
+      if (hpState || flowOpt) {
+        hpCard.style.display = "block";
+        const maxFlow = flowOpt?.maxFlowTemperatureCelsius ?? flowOpt?.max_flow_temp ?? 55;
+        const loadShift = hpState?.loadShiftingEnabled ?? hpState?.load_shifting_enabled ?? false;
+        hpContainer.innerHTML = `
+          <div class="apk-grid-list">
+            <div class="apk-item-card">
+              <div style="font-weight:800;font-size:13px;color:#fff;">🌡️ Température de départ max</div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input type="number" class="form-input" id="inputMaxFlowTemp" min="25" max="80" step="1" value="${maxFlow}" style="width:90px;" />
+                <span style="font-size:12px;color:#94a3b8;">°C</span>
+                <button class="btn-save-all" id="btnSaveFlowTemp" style="margin:0;padding:8px 14px;font-size:12px;">Appliquer</button>
+              </div>
+            </div>
+            <div class="apk-item-card">
+              <div class="apk-item-top">
+                <div>
+                  <div style="font-weight:800;font-size:13px;color:#fff;">⚡ Décalage de charge (Load Shifting)</div>
+                  <div style="font-size:11px;color:#94a3b8;">Optimise les cycles selon les tarifs</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggleLoadShifting" ${loadShift ? "checked" : ""}>
+                  <span class="slider-round"></span>
+                </label>
+              </div>
+              <button class="btn-save-all" id="btnDhwBoost" style="margin:4px 0 0 0;padding:9px 14px;font-size:12px;background:linear-gradient(135deg,#f59e0b,#ea580c);">
+                🔥 Boost Eau Chaude (ECS)
+              </button>
+            </div>
+          </div>
+        `;
+        hpContainer.querySelector("#btnSaveFlowTemp")?.addEventListener("click", async () => {
+          const val = parseFloat(hpContainer.querySelector("#inputMaxFlowTemp")?.value);
+          if (!isNaN(val)) {
+            await this._wsOrService("domolink_tado/set_flow_temp_optimization", { max_flow_temp: val }, "set_flow_temp_optimization", { max_flow_temp: val });
+            this._flashBtn(hpContainer.querySelector("#btnSaveFlowTemp"), "✓");
+          }
+        });
+        hpContainer.querySelector("#toggleLoadShifting")?.addEventListener("change", async (e) => {
+          await this._wsOrService("domolink_tado/set_heat_pump_load_shifting", { enabled: !!e.target.checked }, "set_heat_pump_load_shifting", { enabled: !!e.target.checked });
+        });
+        hpContainer.querySelector("#btnDhwBoost")?.addEventListener("click", async () => {
+          await this._wsOrService("domolink_tado/boost_dhw", {}, "boost_dhw", {});
+          this._flashBtn(hpContainer.querySelector("#btnDhwBoost"), "✓ Boost ECS lancé !");
+        });
+      } else {
+        hpCard.style.display = "none";
+      }
+    }
+
+    // 4. Tado X & Thread
+    const txContainer = this.querySelector("#tadoXThreadContainer");
+    if (txContainer) {
+      const routers = snap.thread_border_routers || snap.threadBorderRouters || [];
+      const devices = snap.devices || data.allDevices || [];
+      const routersHtml = routers.length > 0
+        ? routers.map((r) => `
+            <div class="apk-item-card">
+              <div class="apk-item-top">
+                <span style="font-weight:800;font-size:13px;color:#fff;">🌐 ${r.name || r.borderRouterName || "Border Router Thread"}</span>
+                <span class="dev-pill ${r.online !== false ? "ok" : "bad"}">${r.online !== false ? "🟢 En ligne" : "🔴 Hors ligne"}</span>
+              </div>
+              <div style="font-size:11px;color:#94a3b8;">ID : <code>${r.id || r.networkName || "Thread"}</code></div>
+            </div>
+          `).join("")
+        : `<div class="apk-item-card"><div style="font-size:12px;color:#94a3b8;">Aucun routeur de bordure Thread Tado X détecté.</div></div>`;
+
+      const devsHtml = devices.map((d) => {
+        const sn = d.serial || d.serialNumber || d.serial_number || "";
+        const name = d.zone_name || d.zoneName || d.device_type || d.deviceType || sn;
+        if (!sn) return "";
+        return `
+          <div class="apk-item-card">
+            <div class="apk-item-top">
+              <div>
+                <div style="font-weight:800;font-size:13px;color:#fff;">${name}</div>
+                <div style="font-size:11px;color:#94a3b8;"><code>${sn}</code></div>
+              </div>
+              <button class="modal-opt-btn primary btn-beep-device" data-serial="${sn}">🔔 Biper</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      txContainer.innerHTML = `<div class="apk-grid-list">${routersHtml}${devsHtml}</div>`;
+      txContainer.querySelectorAll(".btn-beep-device").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const serial = btn.dataset.serial;
+          await this._wsOrService(
+            "domolink_tado/beep_device",
+            { device_serial: serial, serial_number: serial },
+            "beep_device",
+            { device_serial: serial }
+          );
+          this._flashBtn(btn, "🔔 Bip !");
+        });
+      });
     }
   }
 

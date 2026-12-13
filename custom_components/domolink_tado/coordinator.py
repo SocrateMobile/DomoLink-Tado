@@ -59,6 +59,7 @@ from .const import (
     DEFAULT_SMART_BOOST_DURATION,
     DEFAULT_SMART_BOOST_TEMP,
     DOMAIN,
+    EXTENDED_DATA_TTL_SECONDS,
     OFFSET_MIN_STEP,
     OFFSET_UPDATE_COOLDOWN,
     OVERLAY_MANUAL,
@@ -121,6 +122,14 @@ class DomolinkTadoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._minder_last_update: float = 0.0
         self._energy_insights_cache: dict[str, Any] = {}
         self._energy_insights_last_update: float = 0.0
+        self._air_comfort_cache: dict[str, Any] = {}
+        self._mobile_devices_cache: list[dict[str, Any]] = []
+        self._zone_configs_cache: dict[int, dict[str, Any]] = {}
+        self._heat_pump_state_cache: dict[str, Any] = {}
+        self._flow_temp_opt_cache: dict[str, Any] = {}
+        self._thread_border_routers_cache: list[dict[str, Any]] = []
+        self._day_reports_cache: dict[str, dict[str, Any]] = {}
+        self._extended_data_last_update: float = 0.0
         self._boiler_system_details: dict[str, Any] = {}
         self._open_window_handled: dict[int, bool] = {}
         self._open_window_pending: set[int] = set()
@@ -807,6 +816,16 @@ class DomolinkTadoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     except Exception as err:
                         _LOGGER.debug("DomoLink-Tado: Échec rafraîchissement Energy Insights: %s", err)
 
+            # 8. Slow / Extended APK Data (Air Comfort, Mobile Devices, Zone Configs, Heat Pump, Flow Temp, Thread BR)
+            extended_ttl = (
+                max(EXTENDED_DATA_TTL_SECONDS, budget.ttl("graphql_devices") or EXTENDED_DATA_TTL_SECONDS)
+                if budget
+                else EXTENDED_DATA_TTL_SECONDS
+            )
+            if now - self._extended_data_last_update > extended_ttl:
+                if not budget or budget.can_spend("background"):
+                    await self._async_refresh_extended_data(now, budget)
+
             devices = self._devices_raw if isinstance(self._devices_raw, list) else []
             weather = self._weather_raw if isinstance(self._weather_raw, dict) else {}
             outdoor_temp, outdoor_humidity = self._get_outdoor_conditions()
@@ -1275,6 +1294,12 @@ class DomolinkTadoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "rate_limit": self.client.rate_limit_info,
                 "boiler_care": self._minder_cache,
                 "energy_insights": self._energy_insights_cache,
+                "air_comfort": self._air_comfort_cache,
+                "mobile_devices": self._mobile_devices_cache,
+                "zone_configs": self._zone_configs_cache,
+                "heat_pump_state": self._heat_pump_state_cache,
+                "flow_temp_opt": self._flow_temp_opt_cache,
+                "thread_border_routers": self._thread_border_routers_cache,
                 "local_bridge_active": self.local_bridge.has_local_entities,
                 "local_bridge_zones": dict(self.local_bridge._zone_to_local_entity),
                 "last_update": datetime.now().isoformat(),
@@ -2029,6 +2054,246 @@ class DomolinkTadoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Retrieve Matter pairing passcode and discriminator on demand (1 API call)."""
         dev_id = self._resolve_graphql_device_id(serial_or_id)
         return await self.client.get_matter_provisioning(self.home_id, dev_id)
+
+    async def _async_refresh_extended_data(self, now: float, budget: Any) -> None:
+        """Fetch slow/extended APK data with TTL caching and safe fallbacks."""
+        self._extended_data_last_update = now
+
+        async def _safe_fetch(coro: Coroutine[Any, Any, Any], default: Any, label: str) -> Any:
+            try:
+                res = await coro
+                return res if res is not None else default
+            except Exception as err:
+                _LOGGER.debug("DomoLink-Tado: Extended fetch %s ignoré/indisponible: %s", label, err)
+                return default
+
+        self._air_comfort_cache = await _safe_fetch(
+            self.client.get_air_comfort(self.home_id), self._air_comfort_cache, "air_comfort"
+        )
+        self._mobile_devices_cache = await _safe_fetch(
+            self.client.get_mobile_devices(self.home_id), self._mobile_devices_cache, "mobile_devices"
+        )
+        self._heat_pump_state_cache = await _safe_fetch(
+            self.client.get_heat_pump_state(self.home_id), self._heat_pump_state_cache, "heat_pump_state"
+        )
+        self._flow_temp_opt_cache = await _safe_fetch(
+            self.client.get_flow_temperature_optimization(self.home_id),
+            self._flow_temp_opt_cache,
+            "flow_temp_opt",
+        )
+        self._thread_border_routers_cache = await _safe_fetch(
+            self.client.get_thread_border_routers(self.home_id),
+            self._thread_border_routers_cache,
+            "thread_border_routers",
+        )
+
+        # Zone configs: skip periodic background polling on FREE tier to preserve 100 req/day quota
+        zones = self._zones_raw if isinstance(self._zones_raw, list) else []
+        can_fetch_zone_configs = (
+            not budget
+            or (budget.tier != "FREE" and budget.can_spend("background", cost=max(1, len(zones))))
+        )
+        if can_fetch_zone_configs:
+            for z in zones:
+                zid = z.get("id")
+                if zid is None:
+                    continue
+                cfg = dict(self._zone_configs_cache.get(zid, {}))
+                cfg["early_start"] = await _safe_fetch(
+                    self.client.get_early_start(self.home_id, zid), cfg.get("early_start", {}), f"early_start_{zid}"
+                )
+                cfg["open_window_detection"] = await _safe_fetch(
+                    self.client.get_open_window_detection(self.home_id, zid),
+                    cfg.get("open_window_detection", {}),
+                    f"open_window_detection_{zid}",
+                )
+                cfg["away_configuration"] = await _safe_fetch(
+                    self.client.get_away_configuration(self.home_id, zid),
+                    cfg.get("away_configuration", {}),
+                    f"away_configuration_{zid}",
+                )
+                cfg["default_overlay"] = await _safe_fetch(
+                    self.client.get_default_overlay(self.home_id, zid),
+                    cfg.get("default_overlay", {}),
+                    f"default_overlay_{zid}",
+                )
+                cfg["measuring_device"] = await _safe_fetch(
+                    self.client.get_measuring_device(self.home_id, zid),
+                    cfg.get("measuring_device", {}),
+                    f"measuring_device_{zid}",
+                )
+                self._zone_configs_cache[zid] = cfg
+
+    def _check_command_budget(self, action_name: str) -> dict[str, Any] | None:
+        """Return a quota-exhausted error dict if command budget is depleted, else None."""
+        budget = getattr(self.client, "budget", None)
+        if budget and not budget.can_spend("command"):
+            _LOGGER.warning("DomoLink-Tado: Quota épuisé pour %s", action_name)
+            return {"success": False, "failureReason": "QUOTA_EXHAUSTED"}
+        return None
+
+    async def async_save_zone_schedule(
+        self,
+        zone_id: int,
+        timetable_id: int | None = None,
+        blocks: list[dict[str, Any]] | None = None,
+        *,
+        set_active: bool = True,
+        tado_x_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Save zone schedule (Tado v2 timetable/blocks or Tado X room schedule) and refresh."""
+        if err := self._check_command_budget(f"async_save_zone_schedule(zone={zone_id})"):
+            return err
+
+        if tado_x_payload is not None:
+            res = await self.client.set_tado_x_room_schedule(self.home_id, zone_id, tado_x_payload)
+        else:
+            res = {}
+            if timetable_id is not None and set_active:
+                res = await self.client.set_active_timetable(self.home_id, zone_id, timetable_id)
+            if timetable_id is not None and blocks is not None:
+                res_blocks = await self.client.set_timetable_blocks(self.home_id, zone_id, timetable_id, blocks)
+                self._zone_schedules_raw[zone_id] = res_blocks if isinstance(res_blocks, list) else blocks
+                self._last_schedule_fetch_time[zone_id] = time.time()
+                res = res_blocks if isinstance(res_blocks, dict) else {"blocks": self._zone_schedules_raw[zone_id]}
+
+        await self._safe_request_refresh()
+        return {"success": True, "result": res}
+
+    async def async_set_zone_config(
+        self,
+        zone_id: int,
+        config_type: str,
+        value: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Update a zone configuration setting and update local cache."""
+        if err := self._check_command_budget(f"async_set_zone_config(zone={zone_id}, type={config_type})"):
+            return err
+
+        key_map = {
+            "earlyStart": "early_start",
+            "openWindowDetection": "open_window_detection",
+            "awayConfiguration": "away_configuration",
+            "defaultOverlay": "default_overlay",
+            "measuringDevice": "measuring_device",
+        }
+        norm_type = key_map.get(config_type, config_type)
+
+        if norm_type == "early_start":
+            res = await self.client.set_early_start(self.home_id, zone_id, bool(value))
+        elif norm_type == "open_window_detection":
+            res = await self.client.set_open_window_detection(
+                self.home_id,
+                zone_id,
+                bool(value),
+                timeout_in_seconds=kwargs.get("timeout_in_seconds"),
+            )
+        elif norm_type == "open_window_activate":
+            res = await self.client.activate_open_window(self.home_id, zone_id)
+        elif norm_type == "open_window_reset":
+            res = await self.client.reset_open_window(self.home_id, zone_id)
+        elif norm_type == "tado_x_open_window_reset":
+            res = await self.client.reset_tado_x_open_window(self.home_id, zone_id)
+        elif norm_type == "away_configuration":
+            res = await self.client.set_away_configuration(self.home_id, zone_id, value)
+        elif norm_type == "default_overlay":
+            res = await self.client.set_default_overlay(self.home_id, zone_id, value)
+        elif norm_type == "measuring_device":
+            res = await self.client.set_measuring_device(self.home_id, zone_id, str(value))
+        else:
+            raise ValueError(f"Unsupported zone config type: {config_type}")
+
+        if norm_type in ("early_start", "open_window_detection", "away_configuration", "default_overlay", "measuring_device"):
+            self._zone_configs_cache.setdefault(zone_id, {})[norm_type] = res
+            if self.data is not None:
+                self.data["zone_configs"] = self._zone_configs_cache
+                self.async_set_updated_data(self.data)
+
+        await self._safe_request_refresh()
+        return {"success": True, "result": res}
+
+    async def async_get_day_report(
+        self,
+        zone_id: int,
+        date_str: str,
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch a zone day report with local cache to save API quota."""
+        cache_key = f"{zone_id}:{date_str}"
+        if not force_refresh and cache_key in self._day_reports_cache:
+            return self._day_reports_cache[cache_key]
+
+        if err := self._check_command_budget(f"async_get_day_report(zone={zone_id}, date={date_str})"):
+            return err
+
+        report = await self.client.get_zone_day_report(self.home_id, zone_id, date_str)
+        if isinstance(report, dict):
+            self._day_reports_cache[cache_key] = report
+        return report
+
+    async def async_set_mobile_geotracking(self, device_id: int | str, enabled: bool) -> dict[str, Any]:
+        """Enable or disable geo-tracking for a mobile device and update local cache."""
+        if err := self._check_command_budget(f"async_set_mobile_geotracking(device={device_id})"):
+            return err
+
+        res = await self.client.set_mobile_device_geo_tracking(self.home_id, device_id, enabled)
+        for dev in self._mobile_devices_cache:
+            if str(dev.get("id")) == str(device_id):
+                dev.setdefault("settings", {})["geoTrackingEnabled"] = bool(enabled)
+                break
+        if self.data is not None:
+            self.data["mobile_devices"] = self._mobile_devices_cache
+            self.async_set_updated_data(self.data)
+
+        await self._safe_request_refresh()
+        return {"success": True, "result": res}
+
+    async def async_set_heat_pump_config(
+        self,
+        config_type: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Update Heat Pump or Flow Temperature Optimization configuration and cache."""
+        if err := self._check_command_budget(f"async_set_heat_pump_config(type={config_type})"):
+            return err
+
+        data_payload = payload or {}
+        if config_type in ("flow_temperature_optimization", "flowTemperatureOptimization"):
+            res = await self.client.set_flow_temperature_optimization(self.home_id, data_payload)
+            self._flow_temp_opt_cache = res if isinstance(res, dict) and res else data_payload
+            if self.data is not None:
+                self.data["flow_temp_opt"] = self._flow_temp_opt_cache
+                self.async_set_updated_data(self.data)
+        elif config_type in ("heating_curve", "heatingCurve"):
+            res = await self.client.set_heat_pump_heating_curve(self.home_id, data_payload)
+            self._heat_pump_state_cache["heatingCurve"] = res if isinstance(res, dict) and res else data_payload
+            if self.data is not None:
+                self.data["heat_pump_state"] = self._heat_pump_state_cache
+                self.async_set_updated_data(self.data)
+        elif config_type in ("load_shifting", "loadShifting"):
+            res = await self.client.set_heat_pump_load_shifting(self.home_id, data_payload)
+            self._heat_pump_state_cache["loadShifting"] = res if isinstance(res, dict) and res else data_payload
+            if self.data is not None:
+                self.data["heat_pump_state"] = self._heat_pump_state_cache
+                self.async_set_updated_data(self.data)
+        elif config_type in ("dhw_boost", "domesticHotWaterBoost"):
+            res = await self.client.set_heat_pump_dhw_boost(self.home_id, payload)
+        else:
+            raise ValueError(f"Unsupported heat pump config type: {config_type}")
+
+        await self._safe_request_refresh()
+        return {"success": True, "result": res}
+
+    async def async_beep_device(self, serial_or_id: str) -> dict[str, Any]:
+        """Make a Tado X device emit an audible beep via hops.tado.com."""
+        if err := self._check_command_budget(f"async_beep_device(device={serial_or_id})"):
+            return err
+
+        dev_id = self._resolve_graphql_device_id(serial_or_id)
+        res = await self.client.beep_device(self.home_id, dev_id)
+        return res if isinstance(res, dict) and res else {"success": True}
 
     def get_dev_snapshot(self) -> dict[str, Any]:
         """Return complete zero-cloud-cost snapshot of all cached Tado telemetry for the DEV Cockpit."""

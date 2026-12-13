@@ -352,6 +352,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         import voluptuous as vol
         from homeassistant.components import websocket_api
 
+        def _build_snapshot(coord: DomolinkTadoCoordinator) -> dict[str, Any]:
+            snap = coord.get_dev_snapshot() if hasattr(coord, "get_dev_snapshot") else {}
+            data = coord.data or {}
+            for key, default in (
+                ("air_comfort", {}),
+                ("mobile_devices", []),
+                ("zone_configs", {}),
+                ("heat_pump_state", {}),
+                ("flow_temp_opt", {}),
+                ("thread_border_routers", []),
+            ):
+                if key not in snap:
+                    snap[key] = data.get(key, default)
+            return snap
+
+        def _get_first_coordinator() -> DomolinkTadoCoordinator | None:
+            for edata in (hass.data.get(DOMAIN) or {}).values():
+                if isinstance(edata, dict) and "coordinator" in edata:
+                    return edata["coordinator"]
+            return None
+
         @websocket_api.websocket_command({
             vol.Required("type"): f"{DOMAIN}/get_dev_snapshot",
         })
@@ -365,7 +386,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             snapshots = []
             for edata in (hass_ws.data.get(DOMAIN) or {}).values():
                 if isinstance(edata, dict) and "coordinator" in edata:
-                    snapshots.append(edata["coordinator"].get_dev_snapshot())
+                    snapshots.append(_build_snapshot(edata["coordinator"]))
+            connection.send_result(msg["id"], snapshots[0] if snapshots else {})
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/get_snapshot",
+        })
+        @websocket_api.async_response
+        async def ws_get_snapshot(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Return complete dashboard snapshot from memory."""
+            snapshots = []
+            for edata in (hass_ws.data.get(DOMAIN) or {}).values():
+                if isinstance(edata, dict) and "coordinator" in edata:
+                    snapshots.append(_build_snapshot(edata["coordinator"]))
             connection.send_result(msg["id"], snapshots[0] if snapshots else {})
 
         @websocket_api.websocket_command({
@@ -454,12 +491,288 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     return
             connection.send_result(msg["id"], {})
 
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/get_zone_schedule",
+            vol.Required("zone_id"): vol.Coerce(int),
+        })
+        @websocket_api.async_response
+        async def ws_get_zone_schedule(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Fetch active timetable and schedule blocks for a zone."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            zone_id = int(msg["zone_id"])
+            try:
+                if hasattr(coord, "async_get_zone_schedule"):
+                    res = await coord.async_get_zone_schedule(zone_id)
+                else:
+                    active_tt = await coord.client.get_active_timetable(coord.home_id, zone_id)
+                    tt_id = active_tt.get("id") if isinstance(active_tt, dict) else None
+                    blocks = (
+                        await coord.client.get_timetable_blocks(coord.home_id, zone_id, tt_id)
+                        if tt_id is not None
+                        else []
+                    )
+                    timetables = (
+                        await coord.client.get_timetables(coord.home_id, zone_id)
+                        if hasattr(coord.client, "get_timetables")
+                        else []
+                    )
+                    res = {
+                        "zone_id": zone_id,
+                        "timetable_id": tt_id,
+                        "active_timetable": active_tt,
+                        "timetables": timetables,
+                        "blocks": blocks or [],
+                    }
+                connection.send_result(msg["id"], res)
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/save_zone_schedule",
+            vol.Required("zone_id"): vol.Coerce(int),
+            vol.Required("timetable_id"): vol.Coerce(int),
+            vol.Required("blocks"): list,
+        })
+        @websocket_api.async_response
+        async def ws_save_zone_schedule(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Save zone timetable type and schedule blocks."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            zone_id = int(msg["zone_id"])
+            timetable_id = int(msg["timetable_id"])
+            blocks = msg["blocks"]
+            try:
+                if hasattr(coord, "async_save_zone_schedule"):
+                    res = await coord.async_save_zone_schedule(zone_id, timetable_id, blocks)
+                else:
+                    if hasattr(coord.client, "set_active_timetable"):
+                        await coord.client.set_active_timetable(coord.home_id, zone_id, timetable_id)
+                    if hasattr(coord.client, "set_timetable_blocks"):
+                        await coord.client.set_timetable_blocks(coord.home_id, zone_id, timetable_id, blocks)
+                    if hasattr(coord, "_zone_schedules_raw"):
+                        coord._zone_schedules_raw[zone_id] = blocks
+                    await coord._safe_request_refresh()
+                    res = {"success": True, "zone_id": zone_id, "timetable_id": timetable_id}
+                connection.send_result(msg["id"], res if res is not None else {"success": True})
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/set_zone_config",
+            vol.Required("zone_id"): vol.Coerce(int),
+            vol.Optional("early_start"): bool,
+            vol.Optional("away_temp"): vol.Coerce(float),
+            vol.Optional("open_window_enabled"): bool,
+            vol.Optional("open_window_timeout"): vol.Coerce(int),
+            vol.Optional("default_overlay_type"): str,
+            vol.Optional("default_overlay_seconds"): vol.Coerce(int),
+            vol.Optional("measuring_device"): str,
+            vol.Optional("open_window_action"): str,
+        })
+        @websocket_api.async_response
+        async def ws_set_zone_config(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Update zone configuration settings."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            zone_id = int(msg["zone_id"])
+            config_keys = (
+                "early_start",
+                "away_temp",
+                "open_window_enabled",
+                "open_window_timeout",
+                "default_overlay_type",
+                "default_overlay_seconds",
+                "measuring_device",
+                "open_window_action",
+            )
+            kwargs = {k: msg[k] for k in config_keys if k in msg}
+            try:
+                if hasattr(coord, "async_set_zone_config"):
+                    res = await coord.async_set_zone_config(zone_id, **kwargs)
+                else:
+                    if hasattr(coord.client, "set_zone_config"):
+                        res = await coord.client.set_zone_config(coord.home_id, zone_id, **kwargs)
+                    else:
+                        if "early_start" in kwargs and hasattr(coord.client, "set_early_start"):
+                            await coord.client.set_early_start(coord.home_id, zone_id, kwargs["early_start"])
+                        if "away_temp" in kwargs and hasattr(coord.client, "set_away_configuration"):
+                            await coord.client.set_away_configuration(coord.home_id, zone_id, kwargs["away_temp"])
+                        if ("open_window_enabled" in kwargs or "open_window_timeout" in kwargs) and hasattr(coord.client, "set_open_window_detection"):
+                            await coord.client.set_open_window_detection(
+                                coord.home_id,
+                                zone_id,
+                                kwargs.get("open_window_enabled"),
+                                kwargs.get("open_window_timeout"),
+                            )
+                        if ("default_overlay_type" in kwargs or "default_overlay_seconds" in kwargs) and hasattr(coord.client, "set_default_overlay"):
+                            await coord.client.set_default_overlay(
+                                coord.home_id,
+                                zone_id,
+                                kwargs.get("default_overlay_type"),
+                                kwargs.get("default_overlay_seconds"),
+                            )
+                        if "measuring_device" in kwargs and hasattr(coord.client, "set_measuring_device"):
+                            await coord.client.set_measuring_device(coord.home_id, zone_id, kwargs["measuring_device"])
+                        res = {"success": True, "zone_id": zone_id, **kwargs}
+                    await coord._safe_request_refresh()
+                connection.send_result(msg["id"], res if res is not None else {"success": True})
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/get_day_report",
+            vol.Required("zone_id"): vol.Coerce(int),
+            vol.Required("date"): str,
+        })
+        @websocket_api.async_response
+        async def ws_get_day_report(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Fetch historical day report for a zone and date (YYYY-MM-DD)."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            zone_id = int(msg["zone_id"])
+            date_str = msg["date"]
+            try:
+                if hasattr(coord, "async_get_day_report"):
+                    res = await coord.async_get_day_report(zone_id, date_str)
+                elif hasattr(coord.client, "get_day_report"):
+                    res = await coord.client.get_day_report(coord.home_id, zone_id, date_str)
+                else:
+                    res = {}
+                connection.send_result(msg["id"], res if res is not None else {})
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/set_mobile_geotracking",
+            vol.Required("device_id"): vol.Any(int, str),
+            vol.Required("enabled"): bool,
+        })
+        @websocket_api.async_response
+        async def ws_set_mobile_geotracking(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Enable or disable geo-tracking for a mobile device."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            device_id = msg["device_id"]
+            enabled = bool(msg["enabled"])
+            try:
+                if hasattr(coord, "async_set_mobile_geotracking"):
+                    res = await coord.async_set_mobile_geotracking(device_id, enabled)
+                elif hasattr(coord.client, "set_mobile_device_geotracking"):
+                    res = await coord.client.set_mobile_device_geotracking(coord.home_id, device_id, enabled)
+                elif hasattr(coord.client, "set_mobile_geotracking"):
+                    res = await coord.client.set_mobile_geotracking(coord.home_id, device_id, enabled)
+                else:
+                    res = {"success": False, "error": "Méthode non disponible."}
+                connection.send_result(msg["id"], res if res is not None else {"success": True})
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/set_heat_pump_config",
+            vol.Optional("max_flow_temp"): vol.Coerce(float),
+            vol.Optional("load_shifting"): bool,
+            vol.Optional("dhw_boost"): bool,
+        })
+        @websocket_api.async_response
+        async def ws_set_heat_pump_config(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Configure Tado Heat Pump Optimizer / flow temperature settings."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            kwargs = {
+                k: msg[k]
+                for k in ("max_flow_temp", "load_shifting", "dhw_boost")
+                if k in msg
+            }
+            try:
+                if hasattr(coord, "async_set_heat_pump_config"):
+                    res = await coord.async_set_heat_pump_config(**kwargs)
+                elif hasattr(coord.client, "set_heat_pump_config"):
+                    res = await coord.client.set_heat_pump_config(coord.home_id, **kwargs)
+                else:
+                    res = {"success": False, "error": "Méthode non disponible."}
+                connection.send_result(msg["id"], res if res is not None else {"success": True})
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command({
+            vol.Required("type"): f"{DOMAIN}/beep_device",
+            vol.Required("device_id"): str,
+        })
+        @websocket_api.async_response
+        async def ws_beep_device(
+            hass_ws: HomeAssistant,
+            connection: Any,
+            msg: dict[str, Any],
+        ) -> None:
+            """Trigger audible beep on a Tado X / compatible device."""
+            coord = _get_first_coordinator()
+            if not coord:
+                connection.send_error(msg["id"], "not_found", "Coordinateur introuvable.")
+                return
+            device_id = msg["device_id"]
+            try:
+                if hasattr(coord, "async_beep_device"):
+                    res = await coord.async_beep_device(device_id)
+                elif hasattr(coord.client, "beep_device"):
+                    dev_id = coord._resolve_graphql_device_id(device_id) if hasattr(coord, "_resolve_graphql_device_id") else device_id
+                    res = await coord.client.beep_device(dev_id)
+                else:
+                    res = await coord.async_identify_device(device_id)
+                connection.send_result(msg["id"], res if res is not None else {"success": True})
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
         if not hass.data[DOMAIN].get("_ws_registered"):
             websocket_api.async_register_command(hass, ws_get_dev_snapshot)
+            websocket_api.async_register_command(hass, ws_get_snapshot)
             websocket_api.async_register_command(hass, ws_get_matter_provisioning)
             websocket_api.async_register_command(hass, ws_pair_local_bridge)
             websocket_api.async_register_command(hass, ws_pair_matter)
             websocket_api.async_register_command(hass, ws_scan_local_bridge)
+            websocket_api.async_register_command(hass, ws_get_zone_schedule)
+            websocket_api.async_register_command(hass, ws_save_zone_schedule)
+            websocket_api.async_register_command(hass, ws_set_zone_config)
+            websocket_api.async_register_command(hass, ws_get_day_report)
+            websocket_api.async_register_command(hass, ws_set_mobile_geotracking)
+            websocket_api.async_register_command(hass, ws_set_heat_pump_config)
+            websocket_api.async_register_command(hass, ws_beep_device)
             hass.data[DOMAIN]["_ws_registered"] = True
     except Exception as ws_err:
         _LOGGER.debug("DomoLink-Tado: Commandes WebSocket DEV ignorées: %s", ws_err)

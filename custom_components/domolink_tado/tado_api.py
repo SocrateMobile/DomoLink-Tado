@@ -531,7 +531,7 @@ class TadoClient:
         self,
         method: str,
         endpoint: str,
-        json_data: dict[str, Any] | None = None,
+        json_data: Any | None = None,
         params: dict[str, Any] | None = None,
         retry_auth: bool = True,
     ) -> Any:
@@ -789,6 +789,174 @@ class TadoClient:
     async def get_timetable_blocks(self, home_id: int, zone_id: int, timetable_id: int) -> list[dict[str, Any]]:
         """Fetch schedule time blocks for a zone timetable."""
         return await self._request("GET", f"/homes/{home_id}/zones/{zone_id}/schedule/timetables/{timetable_id}/blocks")
+
+    async def set_active_timetable(self, home_id: int, zone_id: int, timetable_id: int) -> dict[str, Any]:
+        """Set the active schedule timetable for a zone."""
+        return await self._request(
+            "PUT",
+            f"/homes/{home_id}/zones/{zone_id}/schedule/activeTimetable",
+            json_data={"id": int(timetable_id)},
+        )
+
+    async def set_timetable_blocks(
+        self,
+        home_id: int,
+        zone_id: int,
+        timetable_id: int,
+        blocks: list[dict[str, Any]],
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        """Replace schedule time blocks for a zone timetable."""
+        return await self._request(
+            "PUT",
+            f"/homes/{home_id}/zones/{zone_id}/schedule/timetables/{timetable_id}/blocks",
+            json_data=blocks,
+        )
+
+    # ── Zone Configuration & Diagnostics (v2) ─────────────────
+
+    async def get_away_configuration(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Fetch away configuration (auto-away / preheat) for a zone."""
+        return await self._request("GET", f"/homes/{home_id}/zones/{zone_id}/awayConfiguration")
+
+    async def set_away_configuration(self, home_id: int, zone_id: int, config: dict[str, Any]) -> dict[str, Any]:
+        """Update away configuration for a zone."""
+        return await self._request("PUT", f"/homes/{home_id}/zones/{zone_id}/awayConfiguration", json_data=config)
+
+    async def get_early_start(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Fetch early start setting for a zone."""
+        return await self._request("GET", f"/homes/{home_id}/zones/{zone_id}/earlyStart")
+
+    async def set_early_start(self, home_id: int, zone_id: int, enabled: bool) -> dict[str, Any]:
+        """Enable or disable early start for a zone."""
+        return await self._request(
+            "PUT",
+            f"/homes/{home_id}/zones/{zone_id}/earlyStart",
+            json_data={"enabled": bool(enabled)},
+        )
+
+    async def get_open_window_detection(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Fetch open window detection settings for a zone."""
+        return await self._request("GET", f"/homes/{home_id}/zones/{zone_id}/openWindowDetection")
+
+    async def set_open_window_detection(
+        self,
+        home_id: int,
+        zone_id: int,
+        enabled: bool,
+        timeout_in_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """Update open window detection settings for a zone."""
+        payload: dict[str, Any] = {"enabled": bool(enabled)}
+        if timeout_in_seconds is not None:
+            payload["timeoutInSeconds"] = int(timeout_in_seconds)
+        return await self._request(
+            "PUT",
+            f"/homes/{home_id}/zones/{zone_id}/openWindowDetection",
+            json_data=payload,
+        )
+
+    async def activate_open_window(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Manually activate open window state for a zone."""
+        return await self._request("POST", f"/homes/{home_id}/zones/{zone_id}/state/openWindow/activate")
+
+    async def reset_open_window(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Reset/cancel open window state for a zone."""
+        return await self._request("DELETE", f"/homes/{home_id}/zones/{zone_id}/state/openWindow")
+
+    async def get_default_overlay(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Fetch default manual overlay termination configuration for a zone."""
+        return await self._request("GET", f"/homes/{home_id}/zones/{zone_id}/defaultOverlay")
+
+    async def set_default_overlay(
+        self,
+        home_id: int,
+        zone_id: int,
+        termination_condition: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Update default manual overlay termination configuration for a zone."""
+        payload = (
+            termination_condition
+            if "terminationCondition" in termination_condition
+            else {"terminationCondition": termination_condition}
+        )
+        return await self._request("PUT", f"/homes/{home_id}/zones/{zone_id}/defaultOverlay", json_data=payload)
+
+    async def get_measuring_device(self, home_id: int, zone_id: int) -> dict[str, Any]:
+        """Fetch the designated temperature measuring device for a zone."""
+        return await self._request("GET", f"/homes/{home_id}/zones/{zone_id}/measuringDevice")
+
+    async def set_measuring_device(self, home_id: int, zone_id: int, device_serial: str) -> dict[str, Any]:
+        """Set the designated temperature measuring device for a zone."""
+        return await self._request(
+            "PUT",
+            f"/homes/{home_id}/zones/{zone_id}/measuringDevice",
+            json_data={"serialNo": str(device_serial)},
+        )
+
+    # ── Air Comfort, Day Reports & Mobile Devices ─────────────
+
+    async def get_air_comfort(self, home_id: int) -> dict[str, Any]:
+        """Fetch air comfort and freshness data for the home."""
+        return await self._request("GET", f"/homes/{home_id}/airComfort")
+
+    async def get_zone_day_report(self, home_id: int, zone_id: int, date_str: str) -> dict[str, Any]:
+        """Fetch historical day report for a zone on a given YYYY-MM-DD date."""
+        return await self._request(
+            "GET",
+            f"/homes/{home_id}/zones/{zone_id}/dayReport",
+            params={"date": date_str},
+        )
+
+    async def get_mobile_devices(self, home_id: int) -> list[dict[str, Any]]:
+        """Fetch registered mobile devices for geofencing in the home."""
+        return await self._request("GET", f"/homes/{home_id}/mobileDevices")
+
+    async def set_mobile_device_geo_tracking(
+        self,
+        home_id: int,
+        device_id: int | str,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        """Enable or disable geo-tracking for a registered mobile device."""
+        return await self._request(
+            "PUT",
+            f"/homes/{home_id}/mobileDevices/{device_id}/settings",
+            json_data={"geoTrackingEnabled": bool(enabled)},
+        )
+
+    # ── Heat Pump & Flow Temperature Optimization ─────────────
+
+    async def get_flow_temperature_optimization(self, home_id: int) -> dict[str, Any]:
+        """Fetch flow temperature optimization settings for the home."""
+        return await self._request("GET", f"/homes/{home_id}/flowTemperatureOptimization")
+
+    async def set_flow_temperature_optimization(self, home_id: int, config: dict[str, Any]) -> dict[str, Any]:
+        """Update flow temperature optimization settings for the home."""
+        return await self._request("PUT", f"/homes/{home_id}/flowTemperatureOptimization", json_data=config)
+
+    async def get_heat_pump_state(self, home_id: int) -> dict[str, Any]:
+        """Fetch heat pump state (heating, DHW, load shifting, heating curve)."""
+        return await self._request("GET", f"/homes/{home_id}/heatPump/state")
+
+    async def set_heat_pump_heating_curve(self, home_id: int, config: dict[str, Any]) -> dict[str, Any]:
+        """Update heat pump heating curve configuration."""
+        return await self._request("PUT", f"/homes/{home_id}/heatPump/heatingCurve", json_data=config)
+
+    async def set_heat_pump_load_shifting(self, home_id: int, config: dict[str, Any]) -> dict[str, Any]:
+        """Update heat pump load shifting configuration."""
+        return await self._request("PUT", f"/homes/{home_id}/heatPump/heating/loadShifting", json_data=config)
+
+    async def set_heat_pump_dhw_boost(
+        self,
+        home_id: int,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Trigger a domestic hot water (DHW) boost on a heat pump."""
+        return await self._request(
+            "POST",
+            f"/homes/{home_id}/heatPump/domesticHotWater/boost",
+            json_data=payload,
+        )
 
     async def set_zone_overlay(
         self,
@@ -1148,3 +1316,40 @@ class TadoClient:
         """
         data = await self.async_graphql(query, variables={"homeId": str(home_id), "deviceId": str(device_id)})
         return (data.get("home", {}).get("device", {}).get("matterProvisioningData") or {}) if isinstance(data, dict) else {}
+
+    async def get_thread_border_routers(self, home_id: int) -> list[dict[str, Any]]:
+        """Retrieve Thread Border Routers for a Tado X home from hops.tado.com."""
+        primary = f"{TADO_HOPS_API_URL}/homes/{home_id}/devices/threadBorderRouters"
+        fallback = f"{TADO_HOPS_FALLBACK_URL}/homes/{home_id}/devices/threadBorderRouters"
+        res = await self._microservice_request("GET", primary, fallback_url=fallback)
+        if isinstance(res, list):
+            return res
+        if isinstance(res, dict):
+            return res.get("threadBorderRouters") or res.get("devices") or []
+        return []
+
+    async def beep_device(self, home_id: int, device_id: str) -> dict[str, Any]:
+        """Make a Tado X device emit an audible beep to locate it."""
+        primary = f"{TADO_HOPS_API_URL}/homes/{home_id}/devices/{device_id}/beep"
+        fallback = f"{TADO_HOPS_FALLBACK_URL}/homes/{home_id}/devices/{device_id}/beep"
+        res = await self._microservice_request("POST", primary, fallback_url=fallback)
+        return res if isinstance(res, dict) else {}
+
+    async def set_tado_x_room_schedule(
+        self,
+        home_id: int,
+        room_id: int | str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Update a Tado X room schedule via hops.tado.com."""
+        primary = f"{TADO_HOPS_API_URL}/homes/{home_id}/rooms/{room_id}/schedule"
+        fallback = f"{TADO_HOPS_FALLBACK_URL}/homes/{home_id}/rooms/{room_id}/schedule"
+        res = await self._microservice_request("PUT", primary, fallback_url=fallback, json_data=payload)
+        return res if isinstance(res, dict) else {}
+
+    async def reset_tado_x_open_window(self, home_id: int, room_id: int | str) -> dict[str, Any]:
+        """Reset open window state on a Tado X room via hops.tado.com."""
+        primary = f"{TADO_HOPS_API_URL}/homes/{home_id}/rooms/{room_id}/openWindow"
+        fallback = f"{TADO_HOPS_FALLBACK_URL}/homes/{home_id}/rooms/{room_id}/openWindow"
+        res = await self._microservice_request("DELETE", primary, fallback_url=fallback)
+        return res if isinstance(res, dict) else {}

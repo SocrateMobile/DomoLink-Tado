@@ -41,6 +41,7 @@ async def async_setup_entry(
         DomolinkTadoBurnerRunningTimeSensor(coordinator),
         DomolinkTadoEnergySavingsSensor(coordinator),
         DomolinkTadoHeatPumpCopSensor(coordinator),
+        DomolinkTadoMobileDevicesHomeSensor(coordinator),
     ]
 
     # Capteurs de Quota API Tado (RFC RateLimit)
@@ -55,11 +56,14 @@ async def async_setup_entry(
 
     # 2. Zone & Device Sensors (Découverte dynamique)
     added_zone_sensors: set[int] = set()
+    added_zone_air_comfort: set[int] = set()
     added_device_sensors: set[str] = set()
+    added_home_optional: set[str] = set()
 
     def _check_and_add_dynamic_sensors() -> None:
         new_sensors: list[SensorEntity] = []
-        zones = (coordinator.data or {}).get("zones", {})
+        data = coordinator.data or {}
+        zones = data.get("zones", {})
         for zone_id, zone_data in zones.items():
             if zone_id not in added_zone_sensors:
                 new_sensors.append(DomolinkTadoZoneTempSensor(coordinator, zone_id))
@@ -73,7 +77,21 @@ async def async_setup_entry(
                 new_sensors.append(DomolinkTadoZoneHeatingRateSensor(coordinator, zone_id))
                 added_zone_sensors.add(zone_id)
 
-        devices = (coordinator.data or {}).get("devices", {})
+            if zone_id not in added_zone_air_comfort and _extract_zone_air_comfort(data, zone_id) is not None:
+                new_sensors.append(DomolinkTadoZoneAirComfortSensor(coordinator, zone_id))
+                added_zone_air_comfort.add(zone_id)
+
+        if "flow_temp_opt" not in added_home_optional and data.get("flow_temp_opt"):
+            new_sensors.append(DomolinkTadoFlowTempOptSensor(coordinator))
+            added_home_optional.add("flow_temp_opt")
+
+        if "thread_border_routers" not in added_home_optional and data.get("thread_border_routers") is not None:
+            tbr = data.get("thread_border_routers")
+            if isinstance(tbr, list) and len(tbr) > 0 or isinstance(tbr, (int, float)):
+                new_sensors.append(DomolinkTadoThreadBorderRoutersSensor(coordinator))
+                added_home_optional.add("thread_border_routers")
+
+        devices = data.get("devices", {})
         for serial, dev in devices.items():
             if serial not in added_device_sensors and "batteryState" in dev:
                 new_sensors.append(DomolinkTadoDeviceBatterySensor(coordinator, serial))
@@ -84,6 +102,33 @@ async def async_setup_entry(
 
     _check_and_add_dynamic_sensors()
     entry.async_on_unload(coordinator.async_add_listener(_check_and_add_dynamic_sensors))
+
+
+def _extract_zone_air_comfort(data: dict[str, Any], zone_id: int) -> dict[str, Any] | None:
+    """Extract normalized air_comfort dict for a given zone_id if available."""
+    zones = data.get("zones") or {}
+    zone_data = zones.get(zone_id) or zones.get(str(zone_id)) or {}
+    if isinstance(zone_data.get("air_comfort"), dict):
+        return zone_data["air_comfort"]
+
+    ac = data.get("air_comfort")
+    if not isinstance(ac, dict) or not ac:
+        return None
+
+    if zone_id in ac and isinstance(ac[zone_id], dict):
+        return ac[zone_id]
+    if str(zone_id) in ac and isinstance(ac[str(zone_id)], dict):
+        return ac[str(zone_id)]
+
+    comfort_list = ac.get("comfort")
+    if isinstance(comfort_list, list):
+        for item in comfort_list:
+            if isinstance(item, dict) and str(item.get("roomId")) == str(zone_id):
+                merged = dict(item)
+                if "freshness" in ac and "freshness" not in merged:
+                    merged["freshness"] = ac["freshness"]
+                return merged
+    return None
 
 
 # ── Global Sensors ──────────────────────────────────────────
@@ -687,4 +732,198 @@ class DomolinkTadoHeatPumpCopSensor(CoordinatorEntity[DomolinkTadoCoordinator], 
             "cop_heating": insights.get("cop_heating"),
             "cop_domestic_hot_water": insights.get("cop_dhw"),
         }
+
+
+class DomolinkTadoZoneAirComfortSensor(DomolinkTadoZoneSensorBase):
+    """Sensor for zone Air Comfort (freshness, temperature/humidity comfort, recommendations)."""
+
+    _attr_icon = "mdi:air-filter"
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator, zone_id: int) -> None:
+        super().__init__(coordinator, zone_id)
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_{zone_id}_confort_air"
+        self._attr_name = f"{self._zone_data.get('name', 'Zone')} Air Comfort"
+
+    @property
+    def _air_comfort(self) -> dict[str, Any]:
+        return _extract_zone_air_comfort(self.coordinator.data or {}, self.zone_id) or {}
+
+    @property
+    def native_value(self) -> str | None:
+        ac = self._air_comfort
+        if not ac:
+            return None
+        freshness = ac.get("freshness")
+        if isinstance(freshness, dict) and freshness.get("value"):
+            return str(freshness["value"])
+        if isinstance(freshness, str) and freshness:
+            return freshness
+        temp_lvl = ac.get("temperatureLevel")
+        hum_lvl = ac.get("humidityLevel")
+        if temp_lvl and hum_lvl:
+            return f"{temp_lvl} / {hum_lvl}"
+        return temp_lvl or hum_lvl
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        ac = self._air_comfort
+        freshness = ac.get("freshness")
+        freshness_val = freshness.get("value") if isinstance(freshness, dict) else freshness
+        last_open_window = freshness.get("lastOpenWindow") if isinstance(freshness, dict) else ac.get("lastOpenWindow")
+
+        recommendations = ac.get("recommendations")
+        if recommendations is None:
+            recs: list[str] = []
+            t_lvl = ac.get("temperatureLevel")
+            h_lvl = ac.get("humidityLevel")
+            if t_lvl == "COLD":
+                recs.append("Température trop basse : augmenter légèrement la consigne.")
+            elif t_lvl == "WARM":
+                recs.append("Température élevée : réduire le chauffage.")
+            if h_lvl == "HUMID":
+                recs.append("Air humide : aérer la pièce pour renouveler l'air.")
+            elif h_lvl == "DRY":
+                recs.append("Air sec : humidifier ou réduire la température.")
+            if freshness_val == "STALE":
+                recs.append("Air vicié : ouvrir la fenêtre quelques minutes.")
+            recommendations = recs
+
+        return {
+            "temperature_level": ac.get("temperatureLevel"),
+            "humidity_level": ac.get("humidityLevel"),
+            "freshness": freshness_val,
+            "last_open_window": last_open_window,
+            "coordinate": ac.get("coordinate"),
+            "recommendations": recommendations,
+        }
+
+
+class DomolinkTadoMobileDevicesHomeSensor(CoordinatorEntity[DomolinkTadoCoordinator], SensorEntity):
+    """Home sensor counting mobile devices currently at home."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:cellphone-check"
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_mobile_devices_home"
+        self._attr_name = "Tado Mobiles à la maison"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.coordinator.home_id}_home")},
+            name=self.coordinator.formatted_home_name,
+            manufacturer="Tado (DomoLink)",
+            model="Home Hub",
+        )
+
+    @property
+    def native_value(self) -> int:
+        devices = (self.coordinator.data or {}).get("mobile_devices") or []
+        return sum(
+            1
+            for d in devices
+            if isinstance(d, dict) and bool((d.get("location") or {}).get("atHome"))
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        devices = (self.coordinator.data or {}).get("mobile_devices") or []
+        return {
+            "total_devices": len(devices),
+            "devices": [
+                {
+                    "id": d.get("id"),
+                    "name": d.get("name"),
+                    "at_home": bool((d.get("location") or {}).get("atHome")),
+                    "geo_tracking_enabled": bool((d.get("settings") or {}).get("geoTrackingEnabled")),
+                }
+                for d in devices
+                if isinstance(d, dict)
+            ],
+        }
+
+
+class DomolinkTadoFlowTempOptSensor(CoordinatorEntity[DomolinkTadoCoordinator], SensorEntity):
+    """Home sensor for boiler/heat-pump flow temperature optimization."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_icon = "mdi:thermometer-water"
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_flow_temp_opt"
+        self._attr_name = "Tado Température départ chaudière"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.coordinator.home_id}_home")},
+            name=self.coordinator.formatted_home_name,
+            manufacturer="Tado (DomoLink)",
+            model="Home Hub",
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        flow = (self.coordinator.data or {}).get("flow_temp_opt")
+        if isinstance(flow, (int, float)):
+            return float(flow)
+        if isinstance(flow, dict):
+            for key in (
+                "maxFlowTemperature",
+                "flowTemperature",
+                "targetFlowTemperature",
+                "celsius",
+                "value",
+            ):
+                val = flow.get(key)
+                if isinstance(val, (int, float)):
+                    return float(val)
+                if isinstance(val, dict) and isinstance(val.get("celsius"), (int, float)):
+                    return float(val["celsius"])
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        flow = (self.coordinator.data or {}).get("flow_temp_opt")
+        return dict(flow) if isinstance(flow, dict) else {}
+
+
+class DomolinkTadoThreadBorderRoutersSensor(CoordinatorEntity[DomolinkTadoCoordinator], SensorEntity):
+    """Home sensor counting active Tado X Thread Border Routers."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:router-wireless"
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_thread_border_routers"
+        self._attr_name = "Tado Routeurs Thread Tado X"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.coordinator.home_id}_home")},
+            name=self.coordinator.formatted_home_name,
+            manufacturer="Tado (DomoLink)",
+            model="Home Hub",
+        )
+
+    @property
+    def native_value(self) -> int:
+        tbr = (self.coordinator.data or {}).get("thread_border_routers")
+        if isinstance(tbr, list):
+            return len(tbr)
+        if isinstance(tbr, (int, float)):
+            return int(tbr)
+        return 0
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        tbr = (self.coordinator.data or {}).get("thread_border_routers")
+        return {"routers": tbr} if isinstance(tbr, list) else {}
 

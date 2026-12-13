@@ -40,14 +40,23 @@ async def async_setup_entry(
             if zone_id not in added_zone_buttons:
                 new_buttons.append(DomolinkTadoZoneResumeScheduleButton(coordinator, zone_id))
                 new_buttons.append(DomolinkTadoZoneBoostButton(coordinator, zone_id))
+                new_buttons.append(DomolinkTadoZoneResetOpenWindowButton(coordinator, zone_id))
                 added_zone_buttons.add(zone_id)
 
         devices = (coordinator.data or {}).get("devices", {})
         for serial, dev in devices.items():
             if serial not in added_device_buttons:
                 new_buttons.append(DomolinkTadoRebootDeviceButton(coordinator, serial))
-                if dev.get("supportsIdentify") or dev.get("graphql_id") or str(dev.get("deviceType", "")).startswith(("VA", "RU", "SU")):
+                dev_type = str(dev.get("deviceType", "")).upper()
+                if dev.get("supportsIdentify") or dev.get("graphql_id") or dev_type.startswith(("VA", "RU", "SU")):
                     new_buttons.append(DomolinkTadoIdentifyDeviceButton(coordinator, serial))
+                if (
+                    dev.get("supportsBeep")
+                    or dev.get("graphql_id")
+                    or "X" in dev_type
+                    or dev_type.startswith(("TR04", "VA04", "RU04", "SU04", "IB02", "VA", "RU", "SU"))
+                ):
+                    new_buttons.append(DomolinkTadoBeepDeviceButton(coordinator, serial))
                 added_device_buttons.add(serial)
 
         if new_buttons:
@@ -245,4 +254,81 @@ class DomolinkTadoRebootDeviceButton(CoordinatorEntity[DomolinkTadoCoordinator],
     async def async_press(self) -> None:
         """Redémarrer l'appareil."""
         await self.coordinator.async_reboot_device(self.serial_number)
+
+
+class DomolinkTadoZoneResetOpenWindowButton(CoordinatorEntity[DomolinkTadoCoordinator], ButtonEntity):
+    """Bouton pour acquitter / réinitialiser la détection de fenêtre ouverte sur une zone."""
+
+    _attr_icon = "mdi:window-closed-variant"
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator, zone_id: int) -> None:
+        super().__init__(coordinator)
+        self.zone_id = zone_id
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_{zone_id}_reset_open_window"
+        self._attr_name = f"{self._zone_data.get('name', 'Zone')} Acquitter fenêtre ouverte"
+
+    @property
+    def _zone_data(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("zones", {}).get(self.zone_id, {})
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.coordinator.home_id}_{self.zone_id}")},
+            name=f"Tado {self._zone_data.get('name', 'Zone')}",
+            manufacturer="Tado (DomoLink)",
+            suggested_area=self._zone_data.get("name"),
+        )
+
+    async def async_press(self) -> None:
+        """Acquitter la fenêtre ouverte Tado pour la zone."""
+        if hasattr(self.coordinator, "async_reset_open_window"):
+            await self.coordinator.async_reset_open_window(self.zone_id)
+            return
+        if hasattr(self.coordinator.client, "reset_open_window"):
+            await self.coordinator.client.reset_open_window(self.coordinator.home_id, self.zone_id)
+        if self.coordinator.data and self.zone_id in self.coordinator.data.get("zones", {}):
+            self.coordinator.data["zones"][self.zone_id]["open_window"] = False
+            self.coordinator.async_set_updated_data(self.coordinator.data)
+
+
+class DomolinkTadoBeepDeviceButton(CoordinatorEntity[DomolinkTadoCoordinator], ButtonEntity):
+    """Bouton pour faire biper un appareil Tado X / compatible afin de le localiser."""
+
+    _attr_icon = "mdi:volume-high"
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator, serial_number: str) -> None:
+        super().__init__(coordinator)
+        self.serial_number = serial_number
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_{serial_number}_beep"
+        self._attr_name = f"Tado {serial_number} Biper l'appareil"
+
+    @property
+    def _device_data(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("devices", {}).get(self.serial_number, {})
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        d = self._device_data
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"device_{self.serial_number}")},
+            name=f"Tado {d.get('deviceType', 'Appareil')} ({self.serial_number})",
+            manufacturer="Tado (DomoLink)",
+            serial_number=self.serial_number,
+        )
+
+    async def async_press(self) -> None:
+        """Déclencher le bip sonore sur l'appareil."""
+        if hasattr(self.coordinator, "async_beep_device"):
+            await self.coordinator.async_beep_device(self.serial_number)
+            return
+        if hasattr(self.coordinator.client, "beep_device"):
+            dev_id = (
+                self.coordinator._resolve_graphql_device_id(self.serial_number)
+                if hasattr(self.coordinator, "_resolve_graphql_device_id")
+                else self.serial_number
+            )
+            await self.coordinator.client.beep_device(dev_id)
+            return
+        await self.coordinator.async_identify_device(self.serial_number)
 
