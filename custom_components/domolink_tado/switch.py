@@ -327,3 +327,137 @@ class DomolinkTadoSidebarPanelSwitch(SwitchEntity):
         await async_sync_sidebar_panel(self.hass, self._entry)
         self.async_write_ha_state()
 
+
+class DomolinkTadoZoneEarlyStartSwitch(CoordinatorEntity[DomolinkTadoCoordinator], SwitchEntity):
+    """Switch to toggle Tado Early Start (préchauffage anticipé) per zone."""
+
+    _attr_icon = "mdi:clock-fast"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator, zone_id: int) -> None:
+        super().__init__(coordinator)
+        self.zone_id = zone_id
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_{zone_id}_early_start"
+
+    @property
+    def _zone(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("zones", {}).get(self.zone_id, {})
+
+    @property
+    def name(self) -> str:
+        zname = self._zone.get("name", f"Zone {self.zone_id}")
+        return f"Tado {zname} Préchauffage anticipé"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        zname = self._zone.get("name", f"Zone {self.zone_id}")
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"zone_{self.coordinator.home_id}_{self.zone_id}")},
+            name=f"Tado {zname}",
+            manufacturer="Tado (DomoLink)",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        cfg = (self.coordinator.data or {}).get("zone_configs", {}).get(self.zone_id, {})
+        es = cfg.get("early_start", {})
+        if isinstance(es, dict) and "enabled" in es:
+            return bool(es["enabled"])
+        return bool(self._zone.get("early_start_enabled", False))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_zone_config(self.zone_id, early_start=True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_zone_config(self.zone_id, early_start=False)
+
+
+class DomolinkTadoZoneOpenWindowDetectionSwitch(CoordinatorEntity[DomolinkTadoCoordinator], SwitchEntity):
+    """Switch to toggle native Tado Open Window Detection per zone."""
+
+    _attr_icon = "mdi:window-open-variant"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator, zone_id: int) -> None:
+        super().__init__(coordinator)
+        self.zone_id = zone_id
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_{zone_id}_open_window_detection"
+
+    @property
+    def _zone(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("zones", {}).get(self.zone_id, {})
+
+    @property
+    def name(self) -> str:
+        zname = self._zone.get("name", f"Zone {self.zone_id}")
+        return f"Tado {zname} Détection fenêtre ouverte"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        zname = self._zone.get("name", f"Zone {self.zone_id}")
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"zone_{self.coordinator.home_id}_{self.zone_id}")},
+            name=f"Tado {zname}",
+            manufacturer="Tado (DomoLink)",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        cfg = (self.coordinator.data or {}).get("zone_configs", {}).get(self.zone_id, {})
+        ow = cfg.get("open_window_detection", {})
+        if isinstance(ow, dict) and "enabled" in ow:
+            return bool(ow["enabled"])
+        return bool(self._zone.get("open_window_detection_enabled", True))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_zone_config(self.zone_id, open_window_enabled=True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_zone_config(self.zone_id, open_window_enabled=False)
+
+
+class DomolinkTadoMobileGeoTrackingSwitch(CoordinatorEntity[DomolinkTadoCoordinator], SwitchEntity):
+    """Switch to toggle GeoTracking for a registered mobile device."""
+
+    _attr_icon = "mdi:cellphone-marker"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomolinkTadoCoordinator, device_id: int | str) -> None:
+        super().__init__(coordinator)
+        self.mobile_device_id = device_id
+        self._attr_unique_id = f"domolink_tado_{coordinator.home_id}_mobile_{device_id}_geotracking"
+
+    @property
+    def _mobile(self) -> dict[str, Any]:
+        for mob in (self.coordinator.data or {}).get("mobile_devices", []) or []:
+            if isinstance(mob, dict) and str(mob.get("id")) == str(self.mobile_device_id):
+                return mob
+        return {}
+
+    @property
+    def name(self) -> str:
+        mname = self._mobile.get("name", f"Mobile {self.mobile_device_id}")
+        return f"Tado Géolocalisation {mname}"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.coordinator.home_id}_home")},
+            name=self.coordinator.formatted_home_name,
+            manufacturer="Tado (DomoLink)",
+            model="Home Hub",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        settings = self._mobile.get("settings", {})
+        if isinstance(settings, dict) and "geoTrackingEnabled" in settings:
+            return bool(settings["geoTrackingEnabled"])
+        return False
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_mobile_geotracking(self.mobile_device_id, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_mobile_geotracking(self.mobile_device_id, False)
+

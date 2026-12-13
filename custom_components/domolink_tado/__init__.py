@@ -759,6 +759,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             except Exception as err:
                 connection.send_error(msg["id"], "tado_error", str(err))
 
+        @websocket_api.websocket_command(
+            {vol.Required("type"): f"{DOMAIN}/backup_schedules"}
+        )
+        @websocket_api.async_response
+        async def ws_backup_schedules(
+            hass: HomeAssistant,
+            connection: websocket_api.ActiveConnection,
+            msg: dict[str, Any],
+        ) -> None:
+            coord = _get_first_coordinator()
+            if coord is None:
+                connection.send_error(msg["id"], "not_ready", "DomoLink-Tado non prêt")
+                return
+            try:
+                res = await coord.async_backup_all_schedules()
+                connection.send_result(msg["id"], res)
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
+        @websocket_api.websocket_command(
+            {vol.Required("type"): f"{DOMAIN}/restore_schedules"}
+        )
+        @websocket_api.async_response
+        async def ws_restore_schedules(
+            hass: HomeAssistant,
+            connection: websocket_api.ActiveConnection,
+            msg: dict[str, Any],
+        ) -> None:
+            coord = _get_first_coordinator()
+            if coord is None:
+                connection.send_error(msg["id"], "not_ready", "DomoLink-Tado non prêt")
+                return
+            try:
+                res = await coord.async_restore_all_schedules()
+                connection.send_result(msg["id"], res)
+            except Exception as err:
+                connection.send_error(msg["id"], "tado_error", str(err))
+
         if not hass.data[DOMAIN].get("_ws_registered"):
             websocket_api.async_register_command(hass, ws_get_dev_snapshot)
             websocket_api.async_register_command(hass, ws_get_snapshot)
@@ -773,6 +811,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             websocket_api.async_register_command(hass, ws_set_mobile_geotracking)
             websocket_api.async_register_command(hass, ws_set_heat_pump_config)
             websocket_api.async_register_command(hass, ws_beep_device)
+            websocket_api.async_register_command(hass, ws_backup_schedules)
+            websocket_api.async_register_command(hass, ws_restore_schedules)
             hass.data[DOMAIN]["_ws_registered"] = True
     except Exception as ws_err:
         _LOGGER.debug("DomoLink-Tado: Commandes WebSocket DEV ignorées: %s", ws_err)

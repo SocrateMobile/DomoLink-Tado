@@ -2067,62 +2067,19 @@ class DomolinkTadoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("DomoLink-Tado: Extended fetch %s ignoré/indisponible: %s", label, err)
                 return default
 
+        if budget and not budget.can_spend("background", cost=2):
+            return
+
         self._air_comfort_cache = await _safe_fetch(
             self.client.get_air_comfort(self.home_id), self._air_comfort_cache, "air_comfort"
         )
         self._mobile_devices_cache = await _safe_fetch(
             self.client.get_mobile_devices(self.home_id), self._mobile_devices_cache, "mobile_devices"
         )
-        self._heat_pump_state_cache = await _safe_fetch(
-            self.client.get_heat_pump_state(self.home_id), self._heat_pump_state_cache, "heat_pump_state"
-        )
-        self._flow_temp_opt_cache = await _safe_fetch(
-            self.client.get_flow_temperature_optimization(self.home_id),
-            self._flow_temp_opt_cache,
-            "flow_temp_opt",
-        )
-        self._thread_border_routers_cache = await _safe_fetch(
-            self.client.get_thread_border_routers(self.home_id),
-            self._thread_border_routers_cache,
-            "thread_border_routers",
-        )
-
-        # Zone configs: skip periodic background polling on FREE tier to preserve 100 req/day quota
-        zones = self._zones_raw if isinstance(self._zones_raw, list) else []
-        can_fetch_zone_configs = (
-            not budget
-            or (budget.tier != "FREE" and budget.can_spend("background", cost=max(1, len(zones))))
-        )
-        if can_fetch_zone_configs:
-            for z in zones:
-                zid = z.get("id")
-                if zid is None:
-                    continue
-                cfg = dict(self._zone_configs_cache.get(zid, {}))
-                cfg["early_start"] = await _safe_fetch(
-                    self.client.get_early_start(self.home_id, zid), cfg.get("early_start", {}), f"early_start_{zid}"
-                )
-                cfg["open_window_detection"] = await _safe_fetch(
-                    self.client.get_open_window_detection(self.home_id, zid),
-                    cfg.get("open_window_detection", {}),
-                    f"open_window_detection_{zid}",
-                )
-                cfg["away_configuration"] = await _safe_fetch(
-                    self.client.get_away_configuration(self.home_id, zid),
-                    cfg.get("away_configuration", {}),
-                    f"away_configuration_{zid}",
-                )
-                cfg["default_overlay"] = await _safe_fetch(
-                    self.client.get_default_overlay(self.home_id, zid),
-                    cfg.get("default_overlay", {}),
-                    f"default_overlay_{zid}",
-                )
-                cfg["measuring_device"] = await _safe_fetch(
-                    self.client.get_measuring_device(self.home_id, zid),
-                    cfg.get("measuring_device", {}),
-                    f"measuring_device_{zid}",
-                )
-                self._zone_configs_cache[zid] = cfg
+        # Note: per-zone configs (early_start, away_configuration, open_window_detection,
+        # default_overlay, measuring_device), heat_pump_state, flow_temp_opt, and
+        # thread_border_routers are fetched on-demand when opening room/settings views
+        # to strictly preserve the 100 req/day Tado Cloud quota.
 
     def _check_command_budget(self, action_name: str) -> dict[str, Any] | None:
         """Return a quota-exhausted error dict if command budget is depleted, else None."""
@@ -2407,5 +2364,52 @@ class DomolinkTadoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "zones": zones_list,
             "devices": devices_list,
         }
+
+    async def async_backup_all_schedules(self) -> dict[str, Any]:
+        """Fetch all zone schedules from Tado Cloud and persist a local backup."""
+        from homeassistant.helpers.storage import Store  # noqa: PLC0415
+
+        zones = self._zones_raw if isinstance(self._zones_raw, list) else []
+        backup: dict[str, Any] = {"home_id": self.home_id, "zones": {}}
+        for z in zones:
+            zid = z.get("id")
+            if zid is None:
+                continue
+            tt = await self.client.get_active_timetable(self.home_id, zid)
+            tid = int((tt or {}).get("id", 0))
+            blocks = await self.client.get_timetable_blocks(self.home_id, zid, tid)
+            backup["zones"][str(zid)] = {
+                "zone_id": zid,
+                "name": z.get("name", f"Zone {zid}"),
+                "timetable_id": tid,
+                "blocks": blocks,
+            }
+
+        store = Store(self.hass, 1, f"{DOMAIN}_{self.home_id}_schedules_backup.json")
+        await store.async_save(backup)
+        return {"success": True, "zones_count": len(backup["zones"]), "backup": backup}
+
+    async def async_restore_all_schedules(self) -> dict[str, Any]:
+        """Restore previously backed-up schedules back to the Tado Cloud."""
+        from homeassistant.helpers.storage import Store  # noqa: PLC0415
+
+        store = Store(self.hass, 1, f"{DOMAIN}_{self.home_id}_schedules_backup.json")
+        backup = await store.async_load()
+        if not isinstance(backup, dict) or not backup.get("zones"):
+            return {"success": False, "failureReason": "NO_BACKUP_FOUND"}
+
+        restored = 0
+        for item in backup["zones"].values():
+            zid = item.get("zone_id")
+            tid = item.get("timetable_id")
+            blocks = item.get("blocks")
+            if zid is None or tid is None or not isinstance(blocks, list):
+                continue
+            await self.client.set_active_timetable(self.home_id, int(zid), int(tid))
+            await self.client.set_timetable_blocks(self.home_id, int(zid), int(tid), blocks)
+            restored += 1
+
+        await self._safe_request_refresh()
+        return {"success": True, "restored_zones": restored}
 
 
