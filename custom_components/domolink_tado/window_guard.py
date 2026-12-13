@@ -559,7 +559,7 @@ class WindowGuard:
                         home_id=self.coordinator.home_id,
                         zone_id=zone_id,
                         power=prev_power,
-                        target_temp=prev_temp,
+                        temperature=prev_temp,
                     )
                 else:
                     await self.coordinator.async_resume_schedule(zone_id)
