@@ -97,7 +97,14 @@ if "homeassistant" not in sys.modules:
     ha_switch.SwitchEntity = SwitchEntity
 
     ha_wh = make_pkg("homeassistant.components.water_heater")
-    class WaterHeaterEntity: pass
+    class WaterHeaterEntity:
+        @property
+        def current_temperature(self):
+            return getattr(self, "native_current_temperature", None)
+
+        @property
+        def target_temperature(self):
+            return getattr(self, "native_target_temperature", None)
     class WaterHeaterEntityFeature:
         OPERATION_MODE = 1
         TARGET_TEMPERATURE = 2

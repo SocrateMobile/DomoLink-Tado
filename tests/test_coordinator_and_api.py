@@ -1073,8 +1073,8 @@ class TestButtonEntities(unittest.IsolatedAsyncioTestCase):
             added_entities.extend(ents)
 
         await async_setup_button_entry(self.hass, entry, add_entities)
-        # 3 globaux + 2 par zone (2 zones -> 4 boutons de zone) = 7 boutons
-        self.assertEqual(len(added_entities), 7)
+        # 3 globaux + 3 par zone (2 zones -> 6 boutons de zone) = 9 boutons
+        self.assertEqual(len(added_entities), 9)
 
 
 class TestGlobalEcoSwitch(unittest.IsolatedAsyncioTestCase):

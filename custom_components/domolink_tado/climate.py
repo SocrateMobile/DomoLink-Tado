@@ -304,10 +304,12 @@ class DomolinkTadoClimate(CoordinatorEntity[DomolinkTadoCoordinator], ClimateEnt
         local_ent = None
         if hasattr(self.coordinator, "local_bridge") and hasattr(self.coordinator.local_bridge, "get_local_entity_for_zone"):
             local_ent = self.coordinator.local_bridge.get_local_entity_for_zone(self.zone_id)
+        hass = getattr(self, "hass", None) or getattr(self.coordinator, "hass", None)
+        states_obj = getattr(hass, "states", None) if hass is not None else None
+        local_state = states_obj.get(local_ent) if (local_ent and states_obj is not None) else None
         is_loc = bool(
-            local_ent
-            and self.hass.states.get(local_ent)
-            and self.hass.states.get(local_ent).state not in ("unavailable", "unknown")
+            local_state is not None
+            and local_state.state not in ("unavailable", "unknown")
         )
         attrs["local_entity"] = local_ent
         attrs["is_local"] = is_loc
